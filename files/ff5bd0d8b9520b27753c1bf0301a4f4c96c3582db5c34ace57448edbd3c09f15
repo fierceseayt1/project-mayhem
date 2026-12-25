@@ -1,0 +1,22 @@
+// The view down The Long Complaint: brass ring, crosshair, zoom, distance and who is about to have a bad day.
+import { G, V } from './core.js';
+import { combat } from './combat.js';
+const $ = s => document.querySelector(s), d = V(), o = V(); let on = false, size = 0, tick = 0;
+// drawn in big square pixels like everything else, one odd number of them across so the lines sit dead centre
+function paint(px) {
+  const c = $('#scope canvas'), s = Math.max(2, Math.round(px / 175)); let N = Math.round(px / s); if (!(N & 1)) N++; c.width = c.height = N; c.style.width = c.style.height = N * s + 'px'; $('#scope').style.setProperty('--px', s + 'px'); $('#scope').style.setProperty('--r', N * s / 2 + 'px');
+  const g = c.getContext('2d'), im = g.createImageData(N, N), D = im.data, m = (N - 1) / 2, R = m - 1, set = (i, r, G, b, a) => { D[i] = r; D[i + 1] = G; D[i + 2] = b; D[i + 3] = a; };
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const X = x - m, Y = y - m, r = Math.hypot(X, Y), i = (y * N + x) * 4, k = (R - r) / R, l = (-X - Y) / (r || 1); // l: how much this bit of the ring faces the light
+    if (r > R) set(i, 18, 12, 32, 255); else if (k < .012) set(i, 36, 26, 58, 255); else if (k < .055) { const t = l > .9 ? [255, 244, 190] : l > .2 ? [255, 212, 92] : l > -.7 ? [224, 164, 58] : [168, 112, 44]; set(i, ...t, 255); } else if (k < .072) set(i, 36, 26, 58, 255); else if (k < .1) set(i, 24, 16, 48, 150); else if (k < .15) set(i, 24, 16, 48, 80); else if (k < .22) set(i, 24, 16, 48, 34);
+    else if (k > .27 && k < .33 && l > 1.25) set(i, 255, 255, 255, 70); } // a glint on the glass
+  const I = Math.round(R * .928), line = (x, y, w, h) => { g.fillRect(m + x, m + y, w, h); }; g.putImageData(im, 0, 0);
+  for (const [col, e] of [['rgba(255,255,255,.35)', 1], ['#241a3a', 0]]) { g.fillStyle = col; for (const [ax, ay] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const bar = (a, b, w) => { const h = (w - 1) / 2 + e, q = Math.min(a, b), len = Math.abs(b - a); if (ax) line(ax > 0 ? q : -q - len + 1, -h, len, h * 2 + 1); else line(-h, ay > 0 ? q : -q - len + 1, h * 2 + 1, len); };
+    const gap = 5; bar(gap, I, 1); bar(Math.round(I * .66), I, 3); for (let n = 1; n <= 5; n++) { const a = Math.round(I * .11 * n) + gap - 3; bar(a, a + 1, n % 2 ? 5 : 9); } } }
+}
+export function scope(show, P, dt) {
+  const S = $('#scope'); if (show !== on) { on = show; document.body.classList.toggle('scope', on); tick = 0; } if (!on) return;
+  const px = Math.round(Math.min(innerHeight * .84, innerWidth * .9)); if (px !== size) paint(size = px);
+  S.style.transform = P.recoil > .02 ? `scale(${1 + P.recoil * .05})` : ''; if ((tick -= dt) > 0) return; tick = .08;
+  const c = G.camera, R = combat.ray(o.copy(c.position), d.set(0, 0, -1).applyQuaternion(c.quaternion), P.w.range, { min: o.distanceTo(P.eye) * .9, mag: P.assistMag() * .5 }), who = R.boss ? G.boss.o?.name : R.e?.def.name;
+  $('#sc-z').textContent = P.zoomX ? 'x8' : 'x4'; $('#sc-d').textContent = R.world || R.e || R.tgt || R.boss ? Math.round(R.t) + ' m' : 'too far'; $('#sc-n').textContent = who ? (R.head ? who + ', hat!' : who) : ''; S.classList.toggle('hot', !!(R.e || R.boss));
+}
