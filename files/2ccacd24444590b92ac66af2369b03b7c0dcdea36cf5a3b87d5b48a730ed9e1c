@@ -1,0 +1,96 @@
+// The wire between friends. One of them hosts; everyone else connects straight to the host (WebRTC). A small public
+// matchmaking server introduces them to each other by room code and is not involved after that. When the two networks
+// cannot reach each other, the connection goes through the online path that the PC version opens (see door).
+const SERVER = 'wss://0.peerjs.com/peerjs?key=peerjs', PRE = 'project-mayhem-31-', LETTERS = 'BCDFGHJKLMNPQRSTVWXZ2345679', PART = 60000;
+const STUN = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
+try { localStorage.removeItem('mayhem-relay'); } catch { } // 2.4 kept a login here
+const T8 = new TextEncoder(), D8 = new TextDecoder(), word = n => { const a = new Uint32Array(n); crypto.getRandomValues(a); return [...a].map(v => LETTERS[v % LETTERS.length]).join(''); };
+// the matchmaking server only passes on messages shaped like PeerJS's own, and hangs up on anybody who sends others
+const tag = cid => ({ type: 'data', connectionId: cid }), offerOf = (pc, cid) => ({ sdp: { type: 'offer', sdp: pc.localDescription.sdp }, ...tag(cid), label: cid, reliable: true, serialization: 'raw' }), answerOf = (pc, cid) => ({ sdp: { type: 'answer', sdp: pc.localDescription.sdp }, ...tag(cid) }), newCid = () => 'dc_' + word(11).toLowerCase(), ice = () => window.MAYHEM_SERVER ? [] : STUN;
+export const newCode = () => word(5);
+// people paste the whole invite, or type it in lower case with spaces
+export const readCode = s => { const t = String(s).toUpperCase(), all = t.match(/\b[A-Z0-9]{5}\b/g) || []; return all.filter(w => [...w].every(c => LETTERS.includes(c))).pop() || t.replace(/[^A-Z0-9]/g, '').slice(-5); };
+// ------------------------------------------------ the online path
+const DOOR = /^wss:\/\/[a-z0-9-]+\.trycloudflare\.com\/j\/[a-f0-9]{24}$/, okDoor = u => typeof u === 'string' && (DOOR.test(u) || (window.MAYHEM_SERVER && u.startsWith('ws://localhost'))) ? u : null;
+export const door = {
+  get can() { return location.protocol === 'mayhem:' || !!window.MAYHEM_DOOR; }, url: null, ws: null, knock: null,
+  async open() { if (!this.can || this.ws) return; const me = this.ws = {}; try { const j = await (await fetch(window.MAYHEM_DOOR || '/~door')).json(); if (this.ws !== me || !j) { if (this.ws === me) this.ws = null; return; } this.at = j.h; const w = this.ws = new WebSocket(j.c); w.onmessage = e => { const m = JSON.parse(e.data); if ('url' in m) this.url = m.url; if (m.n) { const c = new WebSocket(this.at + m.n); c.binaryType = 'arraybuffer'; c.onopen = () => { if (this.knock) this.knock(c, m.n); else c.close(); }; } }; w.onclose = () => { if (this.ws === w) { this.ws = null; this.url = null; } }; } catch (x) { console.warn('door', x.message); if (this.ws === me) this.ws = null; } },
+  close() { const w = this.ws; this.ws = null; this.url = null; this.knock = null; try { w?.close?.(); } catch { } },
+  meta() { return { far: this.url, soon: !!this.ws && !this.url }; },
+};
+const up = ch => ch.readyState === 'open' || ch.readyState === 1;
+class Link { // one friend at the other end
+  constructor(id, pc) { this.id = id; this.pc = pc; this.open = false; this.seen = performance.now(); this.parts = []; this.early = []; }
+  wire(ch) { this.ch = ch; ch.binaryType = 'arraybuffer'; ch.onopen = () => { this.open = true; this.seen = performance.now(); net.on.open?.(this); }; ch.onclose = () => { if (this.ch === ch) this.drop(); }; ch.onmessage = e => { this.seen = performance.now(); try { this.take(new Uint8Array(e.data)); } catch (x) { console.error(x); } }; if (up(ch)) ch.onopen(); }
+  take(u) { if (u[0] === 9) { this.parts.push(u.subarray(2)); if (!u[1]) return; let n = 0; for (const p of this.parts) n += p.length; const all = new Uint8Array(n); n = 0; for (const p of this.parts) { all.set(p, n); n += p.length; } this.parts = []; u = all; } if (u[0] === 1) net.on.json?.(this, JSON.parse(D8.decode(u.subarray(1)))); else net.on.bin?.(this, u); }
+  json(o) { const b = T8.encode(JSON.stringify(o)), u = new Uint8Array(b.length + 1); u[0] = 1; u.set(b, 1); this.send(u); }
+  send(u) { if (!this.open || !up(this.ch)) return; try { if (u.length <= PART) { this.ch.send(u); return; } for (let i = 0; i < u.length; i += PART) { const c = u.subarray(i, i + PART), m = new Uint8Array(c.length + 2); m[0] = 9; m[1] = i + PART >= u.length ? 1 : 0; m.set(c, 2); this.ch.send(m); } } catch (x) { console.warn('send', x.message); } }
+  get busy() { return this.ch ? this.ch.bufferedAmount : 0; }
+  // go through an online path instead: keep knocking, since a new address can take a while to be known everywhere
+  far(url, secs) { const end = performance.now() + secs * 1000, go = () => { if (this.gone || this.open) return; if (performance.now() > end) { this.drop(); return; } let w; const again = () => { if (w) w.onopen = w.onerror = w.onclose = null; if (w) w = null, setTimeout(go, 1500); }; try { w = new WebSocket(url); } catch { this.drop(); return; } w.binaryType = 'arraybuffer'; const t = setTimeout(() => { const o = w; again(); try { o?.close(); } catch { } }, 9000); w.onerror = w.onclose = () => { clearTimeout(t); again(); }; w.onopen = () => { clearTimeout(t); const o = w; w = null; o.onerror = null; if (this.gone || this.open) { o.close(); return; } this.over(o); }; }; go(); }
+  over(ws) { clearTimeout(this.tm); const old = this.ch; this.ch = null; try { old?.close(); this.pc?.close(); } catch { } this.wire(ws); }
+  drop() { if (this.gone) return; this.gone = true; const was = this.open; this.open = false; net.links.delete(this.id); try { this.ch?.close(); this.pc?.close(); } catch { } if (was) net.on.close?.(this); else net.on.fail?.('Found the game, but your networks cannot reach each other. It works if the host plays on a PC.'); }
+}
+export const net = {
+  links: new Map(), on: {}, role: null, code: '', ws: null,
+  get supported() { return typeof RTCPeerConnection !== 'undefined' && typeof WebSocket !== 'undefined'; },
+  host(code) { this.stop(); this.role = 'host'; this.code = code; door.open().then(() => { door.knock = (ws, n) => { const L = new Link('door-' + n, null); this.links.set(L.id, L); L.wire(ws); }; }); this.me = PRE + code; this.tok = word(9); return this.dial(); },
+  join(code) { this.stop(); this.role = 'guest'; this.code = code; this.tries = 0; this.end = performance.now() + 75000; this.me = PRE + 'g-' + word(12); this.tok = word(9); return this.dial().then(() => this.offer(PRE + code)); },
+  dial() {
+    return new Promise((ok, no) => {
+      let up = false, end = m => { if (!up) { up = true; no(Error(m)); } }; const url = (window.MAYHEM_SERVER || SERVER) + `&id=${this.me}&token=${this.tok}&version=1.5.4`; let ws; try { ws = new WebSocket(url); } catch { end('off'); return; } this.ws = ws; const tm = setTimeout(() => { end('slow'); if (ws.readyState !== 1) ws.close(); }, 12000);
+      ws.onmessage = e => { const m = JSON.parse(e.data); if (m.type === 'OPEN') { clearTimeout(tm); up = true; clearInterval(this.hb); this.hb = setInterval(() => { if (ws.readyState === 1) ws.send('{"type":"HEARTBEAT"}'); }, 5000); ok(); } else if (m.type === 'ID-TAKEN') end('taken'); else if (m.type === 'ERROR' || m.type === 'INVALID-KEY') end('off'); else this.signal(m).catch(x => console.warn('signal', x.message)); };
+      ws.onerror = () => { clearTimeout(tm); end('off'); }; ws.onclose = () => { clearTimeout(tm); end('off'); if (this.ws === ws && this.role === 'host') { clearTimeout(this.re); this.re = setTimeout(() => { if (this.role === 'host' && this.ws === ws) this.dial().catch(() => { }); }, 4000); } }; // the room stays open for late friends
+    });
+  },
+  tell(type, dst, payload) { if (this.ws?.readyState === 1) this.ws.send(JSON.stringify({ type, dst, payload })); },
+  make(id, cid) { const pc = new RTCPeerConnection({ iceServers: ice() }), L = new Link(id, pc); L.cid = cid; this.links.set(id, L); pc.onicecandidate = e => { if (e.candidate) L.hold ? L.hold.push(e.candidate) : this.addr(L, e.candidate); }; pc.onconnectionstatechange = () => { if (!['failed', 'closed'].includes(pc.connectionState) || L.away || L.ch instanceof WebSocket) return; if (!L.open && this.role === 'guest') this.round(L); else L.drop(); }; L.tm = setTimeout(() => { if (!L.open) L.drop(); }, 40000); return L; },
+  addr(L, c) { this.tell('CANDIDATE', L.id, { candidate: c.toJSON(), ...tag(L.cid) }); },
+  // the direct way did not work: the other side's online path, or else our own
+  round(L) {
+    if (L.open || L.gone || L.away) return; L.away = true; clearTimeout(L.tm); const left = (this.end - performance.now()) / 1000; if (left < 2) { L.drop(); return; }
+    if (L.door) { L.far(L.door, left); return; }
+    const redo = async ms => { await new Promise(r => setTimeout(r, ms)); if (L.gone || L.open || this.role !== 'guest') return; L.gone = true; this.links.delete(L.id); try { L.pc.close(); } catch { } await this.offer(L.id); };
+    if (L.soon) { redo(1500); return; } if (!door.can || this.mine) { L.drop(); return; }
+    this.mine = true; door.open(); const t0 = performance.now(), look = () => { if (L.gone || L.open || this.role !== 'guest') return; if (door.url) { door.knock = ws => { const l = this.links.get(L.id); if (l && !l.open && !l.gone) l.over(ws); else ws.close(); }; redo(0); } else if (performance.now() - t0 > 35000) L.drop(); else setTimeout(look, 300); }; look();
+  },
+  // our own addresses wait until somebody has answered
+  async offer(id) { const L = this.make(id, newCid()); L.hold = []; L.wire(L.pc.createDataChannel(L.cid, { ordered: true })); await L.pc.setLocalDescription(await L.pc.createOffer()); this.tell('OFFER', id, { ...offerOf(L.pc, L.cid), metadata: this.mine ? { far: door.url } : {} }); },
+  async signal(m) {
+    const id = m.src, p = m.payload || {}; let L = this.links.get(id);
+    if (m.type === 'OFFER' && this.role === 'host') { if (L) { L.gone = true; L.pc?.close(); if (L.open) this.on.close?.(L); } L = this.make(id, p.connectionId); L.pc.ondatachannel = e => L.wire(e.channel); await L.pc.setRemoteDescription(p.sdp); L.hold = []; await L.pc.setLocalDescription(await L.pc.createAnswer()); this.tell('ANSWER', id, { ...answerOf(L.pc, L.cid), metadata: door.meta() }); this.free(L); const u = okDoor(p.metadata?.far); if (u) { const me = L; setTimeout(() => { if (!me.open && !me.gone) { me.away = true; me.far(u, 35); } }, 2500); } }
+    else if (m.type === 'ANSWER' && L && this.role === 'guest' && !L.pc.remoteDescription) { L.door = okDoor(p.metadata?.far); L.soon = !!p.metadata?.soon; await L.pc.setRemoteDescription(p.sdp); this.free(L); setTimeout(() => this.round(L), this.mine ? 40000 : 5000); }
+    else if (m.type === 'CANDIDATE' && L) { if (L.pc.remoteDescription) await L.pc.addIceCandidate(p.candidate); else L.early.push(p.candidate); }
+    else if (m.type === 'EXPIRE' && this.role === 'guest') { for (const l of [...this.links.values()]) if (!l.open && !l.pc.remoteDescription) { l.gone = true; l.pc.close(); this.links.delete(l.id); this.on.fail?.('No open game has that code. Check it with your friend.'); } }
+  },
+  async free(L) { const h = L.hold || []; L.hold = null; for (const c of h) this.addr(L, c); for (const c of L.early.splice(0)) await L.pc.addIceCandidate(c); },
+  sweep() { const t = performance.now(); for (const L of [...this.links.values()]) if (L.open && t - L.seen > 20000) L.drop(); }, // gone quiet for twenty seconds
+  stop() { this.role = null; this.mine = false; door.close(); clearInterval(this.hb); clearTimeout(this.re); const l = [...this.links.values()]; this.links.clear(); for (const L of l) { L.gone = true; try { L.ch?.close(); L.pc?.close(); } catch { } } const w = this.ws; this.ws = null; try { w?.close(); } catch { } },
+};
+// ------------------------------------------------ the lobby list
+// The matchmaking server cannot list anybody, so each public lobby takes the first free one of a row of well-known addresses.
+// Reading the list means asking those addresses. The answer itself carries the lobby's description, so it works from any network.
+const SPOTS_N = 48, AHEAD = 6, spot = i => PRE + 'board-' + i, BLANK = 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n';
+const line = (id, tok, on) => { let ws; try { ws = new WebSocket((window.MAYHEM_SERVER || SERVER) + `&id=${id}&token=${tok}&version=1.5.4`); } catch { on.shut?.('off'); return null; } let why = 'off'; ws.onmessage = e => { let m; try { m = JSON.parse(e.data); } catch { return; } if (m.type === 'OPEN') { ws.hb = setInterval(() => { if (ws.readyState === 1) ws.send('{"type":"HEARTBEAT"}'); }, 5000); on.open?.(); } else if (m.type === 'ID-TAKEN') { why = 'taken'; ws.close(); } else if (m.type === 'ERROR') ws.close(); else on.word?.(m); }; ws.onclose = () => { clearInterval(ws.hb); on.shut?.(why); }; return ws; };
+const say = (ws, type, dst, payload) => { if (ws?.readyState === 1) ws.send(JSON.stringify({ type, dst, payload })); };
+const text = (s, n) => String(s ?? '').replace(/[\u0000-\u001f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, '').slice(0, n), num = (v, a, b) => Math.max(a, Math.min(b, Math.round(+v) || 0));
+const clean = q => { const c = String(q?.c || ''); return c.length !== 5 || ![...c].every(x => LETTERS.includes(x)) ? null : { c, v: text(q.v, 8), h: text(q.h, 14) || 'Friend', w: text(q.w, 24), d: text(q.d, 14), m: text(q.m, 48), n: num(q.n, 1, 5), on: !!q.on, a: q.a ? 1 : 0, f: (Array.isArray(q.f) ? q.f : []).slice(0, 5).map(String) }; };
+export const board = {
+  state: 'off', // off, trying, on, full
+  show(info, tell) { // put our lobby up
+    this.hide(); const tok = word(9), run = this.run = {}; let k = 0; const set = s => { if (this.run !== run) return; this.state = s; tell?.(); };
+    const go = () => { if (this.run !== run) return; let was = false; run.ws = line(spot(k), tok, { open: () => { was = true; set('on'); }, word: m => { if (this.run === run && m.type === 'OFFER' && m.payload?.connectionId) say(run.ws, 'ANSWER', m.src, { sdp: { type: 'answer', sdp: BLANK }, ...tag(m.payload.connectionId), metadata: info() }); }, shut: why => { if (this.run !== run) return; if (why === 'taken' && !was) { if (++k >= SPOTS_N) { k = 0; set('full'); run.tm = setTimeout(go, 30000); } else go(); return; } set('trying'); run.tm = setTimeout(go, 4000); } }); }; set('trying'); go();
+  },
+  hide() { const r = this.run; this.run = null; this.state = 'off'; if (!r) return; clearTimeout(r.tm); try { r.ws?.close(); } catch { } },
+  // read the board: got(map of lobbies, state) is called whenever something changes
+  watch(got) {
+    this.unwatch(); const L = new Map(), run = this.eye = { up: false, ask: new Map() }, live = () => this.eye === run, tell = () => { if (live()) got(L, !run.up && run.lost ? 'off' : L.size || run.done ? 'ready' : 'looking'); };
+    const settle = () => { if (!run.done && [...run.ask.values()].every(a => a.got)) { run.done = true; tell(); } };
+    const ask = i => { const id = spot(i), a = run.ask.get(id); if (a && !a.got) a.miss = (a.miss || 0) + 1; if (a?.miss > 2 && L.delete(id)) tell(); run.ask.set(id, { miss: a?.miss || 0, got: false }); const cid = newCid(); say(run.ws, 'OFFER', id, { sdp: { type: 'offer', sdp: BLANK }, ...tag(cid), label: cid, reliable: true, serialization: 'raw' }); };
+    // the first few addresses, and a few past the last lobby we know of
+    const look = () => { if (!live() || !run.up) return; let last = -1; for (let i = 0; i < SPOTS_N; i++) if (L.has(spot(i))) last = i; run.far = Math.min(SPOTS_N - 1, last + AHEAD); for (let i = 0; i <= run.far; i++) ask(i); }; run.look = look;
+    const hear = m => { const a = run.ask.get(m.src); if (!a) return; a.got = true; a.miss = 0; if (m.type === 'ANSWER') { const q = clean(m.payload?.metadata); if (q) { L.set(m.src, q); tell(); const i = +m.src.slice(spot('').length); while (run.far < Math.min(SPOTS_N - 1, i + AHEAD)) ask(++run.far); } } else if (m.type === 'EXPIRE' && L.delete(m.src)) tell(); settle(); };
+    const open = () => { run.ws = line(PRE + 'eye-' + word(12), word(9), { open: () => { run.up = true; run.lost = false; look(); clearTimeout(run.t3); run.t3 = setTimeout(() => { run.done = true; tell(); }, 6500); }, word: m => { if (live()) hear(m); }, shut: () => { run.up = false; run.lost = true; if (!live()) return; tell(); run.t2 = setTimeout(open, 3000); } }); }; run.iv = setInterval(look, 4000); tell(); open();
+  },
+  again() { this.eye?.look(); }, unwatch() { const r = this.eye; this.eye = null; if (!r) return; clearInterval(r.iv); clearTimeout(r.t2); clearTimeout(r.t3); try { r.ws?.close(); } catch { } },
+};

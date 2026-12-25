@@ -1,0 +1,33 @@
+// Four save slots in localStorage (falls back to memory when storage is blocked). Settings are shared; everything else belongs to a slot.
+import { G } from './core.js';
+const KEY = 'project-mayhem-2', OLD = 'project-mayhem-v1', N = 4;
+export const DIFF = { // how fast you tip, enemy health, enemy damage
+  chill: { name: 'Chill', bal: .4, hp: .75, dmg: .6, d: 'Slow balance bar, soft enemies. For the story.' }, normal: { name: 'Normal', bal: .62, hp: 1, dmg: 1, d: 'How the game is meant to be played.' },
+  hard: { name: 'Hard', bal: .9, hp: 1.3, dmg: 1.35, d: 'Enemies hit harder and the wheel is twitchy.' }, mayhem: { name: 'Total Mayhem', bal: 1.12, hp: 1.6, dmg: 1.75, d: 'You will fall over. A lot.' },
+};
+export const world0 = () => ({ name: '', diff: 'normal', hero: 'juno', crowd: 'normal', chaos: 'normal', sky: 'day', gravity: 'normal', heads: 'normal', loot: 'normal', paint: '#ef3e4a' });
+const set0 = () => ({ master: .8, sfx: .9, music: .5, mute: false, quality: 'auto', pixels: 'crisp', sens: 1, invert: false, assist: true, autofire: false, anim: 'choppy', shake: 1, layout: {}, lefty: false, auto: true, nick: '', pub: true, pid: '', arc: { map: 'town', laps: 3, bots: 8, skill: 1, hero: 'juno' } });
+const fresh = () => ({ stage: 0, seals: [], weapons: ['stapler'], abilities: ['shout', 'turbo'], equip: ['shout', 'turbo', null], sv: 3, coins: 0, upgrades: [], gnomes: [], cites: {}, crates: [], loos: [], check: 'gate', bossBeaten: false, best: 0, kills: 0, time: 0, hats: 0, seed: 0, fell: null,
+  w: world0(), mi: 0, st: 0, sd: null, spots: {}, keys: [], tower: 0, jobs: 0, side: {}, lv: { hp: 0, spd: 0, dmg: 0 }, bag: { bun: 2 }, pals: [], pal: null, over: false, date: 0 });
+const deal = () => 1 + Math.floor(Math.random() * 999999), clone = o => JSON.parse(JSON.stringify(o)), strip = d => { const { set, ...r } = d; return clone(r); };
+// saves from before 2.8: everybody owns the speed power now, there are three power buttons, and three missions were added in between
+export function tidy(d, old, was = 3) {
+  if (!d.abilities.includes('turbo')) d.abilities = [...d.abilities, 'turbo']; const e = [0, 1, 2].map(i => d.equip[i] || null); if (!e.includes('turbo') && old) { const f = e.indexOf(null); e[f < 0 ? 2 : f] = 'turbo'; } d.equip = e;
+  if (old && d.mi >= 0) { const n = d.mi; d.mi = n + (n >= 9) + (n >= 23) + (n >= 25); if (!d.sd) d.spots = {}; d.st = 0; } if (was < 3) { d.spots = {}; d.st = 0; if (d.sd) d.sd.st = 0; } d.sv = 3; return d; /* 3.1 has a new, much bigger map: a mission that was half done starts again */
+}
+export const save = {
+  data: null, ok: true, cur: 0, slots: Array(N).fill(null), set: set0(),
+  load(hot) {
+    let raw = null; try { raw = JSON.parse(localStorage.getItem(KEY)); if (!raw) { const o = JSON.parse(localStorage.getItem(OLD)); if (o) raw = this.migrate(o); } } catch { this.ok = false; }
+    if (hot && !raw) raw = hot; if (raw?.slots) { this.set = { ...set0(), ...raw.set }; this.slots = Array.from({ length: N }, (_, i) => raw.slots[i] || null); this.cur = raw.cur | 0; } this.use(this.cur); return this.data;
+  },
+  migrate(o) { const { set, ...d } = o; const f = fresh(), s = { ...set0(), ...set }; const w = { ...world0(), name: 'My first save', diff: { easy: 'chill', hard: 'hard' }[set?.balance] || 'normal' }; return { cur: 0, set: s, slots: [d.time > 5 ? { ...f, ...d, w, legacy: true, mi: -1 } : null] }; },
+  // somebody else's world, for as long as the visit lasts. Nothing of it goes into our own slots
+  guest(s, own, hero) { const f = fresh(); this.data = { ...f, ...s, ...own, w: { ...f.w, ...s.w, hero }, guest: 1 }; { const n = this.data.mi, st = this.data.st, sp = this.data.spots; tidy(this.data, own && own.equip?.length < 3); Object.assign(this.data, { mi: n, st, spots: sp }); } this.data.set = this.set; G.save = this.data; return this.data; },
+  use(i) { this.cur = i; const f = fresh(), d = this.slots[i]; this.data = d ? { ...f, ...clone(d), w: { ...f.w, ...d.w }, lv: { ...f.lv, ...d.lv }, bag: { ...f.bag, ...d.bag } } : f; tidy(this.data, d && !(d.sv >= 2), d ? d.sv || 1 : 3); this.data.seed ||= deal(); this.data.set = this.set; G.save = this.data; return this.data; },
+  // autosave can be switched off; settings are always kept
+  write(byHand) { if (this.data.guest) { } else if (byHand || this.set.auto) if (this.data.time > 5 || byHand) { this.data.date = Date.now(); this.slots[this.cur] = strip(this.data); } try { localStorage.setItem(KEY, JSON.stringify({ cur: this.cur, set: this.set, slots: this.slots })); } catch { this.ok = false; } },
+  make(i, w, seed) { this.slots[i] = null; this.use(i); Object.assign(this.data.w, w); this.data.seed = seed || deal(); this.write(true); },
+  wipe(i) { this.slots[i] = null; if (i === this.cur) this.use(i); this.write(); },
+  get started() { return !!this.slots[this.cur] || this.data.time > 5; }, get diff() { return DIFF[this.data.w.diff] || DIFF.normal; },
+};

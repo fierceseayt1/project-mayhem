@@ -1,0 +1,63 @@
+// Heightfield + static boxes/cylinders in a spatial hash. No engine needed for a game this silly.
+import { V, clamp } from './core.js';
+export const HALF = 2332, STEP = 2, NV = HALF * 2 / STEP + 1, BL = 22, NB = (NV - 1) / BL;
+export const grid = new Float32Array(NV * NV);
+const CELL = 8, cells = new Map(), key = (x, z) => (x + 1024) * 2048 + z + 1024;
+let stamp = 0;
+export const phys = { /* a race track borrows the whole of physics and gives it back afterwards */ stash() { const o = { shape: phys.shape, cells: [...cells], cols: phys.cols.slice(), bound: phys.bound, out: phys.out, water: phys.water }; cells.clear(); phys.cols.length = 0; done.fill(0); return o; }, unstash(o) { cells.clear(); for (const [k, l] of o.cells) cells.set(k, l); phys.cols.length = 0; for (const c of o.cols) phys.cols.push(c); Object.assign(phys, { shape: o.shape, bound: o.bound, out: o.out, water: o.water }); done.fill(0); }, water: .55, cols: [], shape: null };
+// the map is far too big to measure up front: heights are worked out a 44 m square at a time, the first time anyone asks
+const done = new Uint8Array(NB * NB);
+function fill(bi, bj) { done[bj * NB + bi] = 1; for (let j = bj * BL; j <= bj * BL + BL; j++) for (let i = bi * BL; i <= bi * BL + BL; i++) grid[j * NV + i] = phys.shape(i * STEP - HALF, j * STEP - HALF); }
+phys.reset = shape => { phys.shape = shape; done.fill(0); cells.clear(); phys.cols.length = 0; };
+phys.H = (x, z) => {
+  const gx = clamp((x + HALF) / STEP, 0, NV - 1.001), gz = clamp((z + HALF) / STEP, 0, NV - 1.001), i = gx | 0, j = gz | 0, u = gx - i, v = gz - j, k = j * NV + i, bi = i / BL | 0, bj = j / BL | 0; if (!done[bj * NB + bi]) fill(bi, bj);
+  const a = grid[k], b = grid[k + 1], c = grid[k + NV], d = grid[k + NV + 1];
+  return u + v < 1 ? a + (b - a) * u + (c - a) * v : d + (c - d) * (1 - u) + (b - d) * (1 - v);
+};
+phys.normal = (x, z, o = V()) => o.set(phys.H(x - .6, z) - phys.H(x + .6, z), 1.2, phys.H(x, z - .6) - phys.H(x, z + .6)).normalize();
+function insert(c) { const r = c.r ?? Math.hypot(c.hx, c.hz); c.mark = 0; c.on = true; for (let i = Math.floor((c.x - r) / CELL); i <= Math.floor((c.x + r) / CELL); i++) for (let j = Math.floor((c.z - r) / CELL); j <= Math.floor((c.z + r) / CELL); j++) { const k = key(i, j); cells.has(k) ? cells.get(k).push(c) : cells.set(k, [c]); } phys.cols.push(c); return c; }
+// top(lx,lz) may return a sloped height for ramps and roofs
+phys.box = (x, z, hx, hz, y0, y1, ry = 0, o = {}) => insert({ x, z, hx, hz, y0, y1, c: Math.cos(ry), s: Math.sin(ry), ...o });
+phys.cyl = (x, z, r, y0, y1, o = {}) => insert({ x, z, r, y0, y1, ...o });
+phys.remove = c => { const r = c.r ?? Math.hypot(c.hx, c.hz); c.on = false; for (let i = Math.floor((c.x - r) / CELL); i <= Math.floor((c.x + r) / CELL); i++) for (let j = Math.floor((c.z - r) / CELL); j <= Math.floor((c.z + r) / CELL); j++) { const k = key(i, j), l = cells.get(k), n = l ? l.indexOf(c) : -1; if (n >= 0) { l[n] = l[l.length - 1]; l.pop(); if (!l.length) cells.delete(k); } } const n = phys.cols.indexOf(c); if (n >= 0) { phys.cols[n] = phys.cols[phys.cols.length - 1]; phys.cols.pop(); } };
+function near(x, z, r, fn) { const s = ++stamp; for (let i = Math.floor((x - r) / CELL); i <= Math.floor((x + r) / CELL); i++) for (let j = Math.floor((z - r) / CELL); j <= Math.floor((z + r) / CELL); j++) { const l = cells.get(key(i, j)); if (l) for (const c of l) if (c.on && c.mark !== s) { c.mark = s; fn(c); } } }
+const loc = (c, x, z) => { const dx = x - c.x, dz = z - c.z; return [dx * c.c - dz * c.s, dx * c.s + dz * c.c]; };
+phys.ground = (x, z, y, step = .6) => {
+  let h = phys.H(x, z), hit = null;
+  near(x, z, .3, c => {
+    let t; if (c.r !== undefined) { if (Math.hypot(x - c.x, z - c.z) > c.r + .1) return; t = c.y1; }
+    else { const [lx, lz] = loc(c, x, z); if (Math.abs(lx) > c.hx + .12 || Math.abs(lz) > c.hz + .12) return; t = c.top ? c.top(clamp(lx, -c.hx, c.hx), clamp(lz, -c.hz, c.hz)) : c.y1; }
+    if (t <= y + step && t > h) { h = t; hit = c; }
+  }); phys.lastCol = hit; return h;
+};
+// push a vertical capsule out of walls; returns the collider touched (if any)
+phys.push = (p, r, height, step = .6) => {
+  let touched = null;
+  near(p.x, p.z, r + .5, c => {
+    if (p.y + height < c.y0) return;
+    if (c.r !== undefined) { if (p.y + step >= c.y1) return; const dx = p.x - c.x, dz = p.z - c.z, d = Math.hypot(dx, dz), m = r + c.r; if (d < m && d > 1e-4) { p.x += dx / d * (m - d); p.z += dz / d * (m - d); touched = c; } return; }
+    const [lx, lz] = loc(c, p.x, p.z), qx = clamp(lx, -c.hx, c.hx), qz = clamp(lz, -c.hz, c.hz), t = c.top ? c.top(qx, qz) : c.y1; if (p.y + step >= t) return;
+    let dx = lx - qx, dz = lz - qz, d = Math.hypot(dx, dz), nx, nz, m;
+    if (d >= r) return;
+    if (d > 1e-4) { nx = dx / d; nz = dz / d; m = r - d; } else { const ex = c.hx - Math.abs(lx), ez = c.hz - Math.abs(lz); if (ex < ez) { nx = Math.sign(lx) || 1; nz = 0; m = ex + r; } else { nx = 0; nz = Math.sign(lz) || 1; m = ez + r; } }
+    p.x += (nx * c.c + nz * c.s) * m; p.z += (-nx * c.s + nz * c.c) * m; touched = c;
+  }); return touched;
+};
+const N = V();
+function rayCol(o, d, c, max) {
+  if (c.r !== undefined) { // vertical cylinder
+    const dx = o.x - c.x, dz = o.z - c.z, a = d.x * d.x + d.z * d.z; if (dx * dx + dz * dz < c.r * c.r) return max; const b = dx * d.x + dz * d.z, q = b * b - a * (dx * dx + dz * dz - c.r * c.r); if (q < 0 || a < 1e-9) return max; const t = (-b - Math.sqrt(q)) / a; if (t < 0 || t > max) return max; const y = o.y + d.y * t; if (y < c.y0 || y > c.y1) return max; N.set(dx + d.x * t, 0, dz + d.z * t).normalize(); return t;
+  }
+  const [ox, oz] = loc(c, o.x, o.z), rx = d.x * c.c - d.z * c.s, rz = d.x * c.s + d.z * c.c, y1 = c.ry ?? c.y1; let t0 = 0, t1 = max, ax = -1, sg = 1;
+  for (const [i, p, v, lo, hi] of [[0, ox, rx, -c.hx, c.hx], [1, o.y, d.y, c.y0, y1], [2, oz, rz, -c.hz, c.hz]]) { if (Math.abs(v) < 1e-7) { if (p < lo || p > hi) return max; continue; } let a = (lo - p) / v, b = (hi - p) / v, s = -1; if (a > b) { [a, b] = [b, a]; s = 1; } if (a > t0) { t0 = a; ax = i; sg = s; } if (b < t1) t1 = b; if (t0 > t1) return max; }
+  if (ax < 0) return max; if (ax === 1) N.set(0, sg, 0); else if (ax === 0) N.set(sg * c.c, 0, -sg * c.s); else N.set(sg * c.s, 0, sg * c.c); return t0;
+}
+phys.ray = (o, d, max = 100, terrain = true) => {
+  let best = max, col = null; const n = V(0, 1, 0), s = ++stamp;
+  // walk the hash cells along the ray
+  let lk = null; const horiz = Math.hypot(d.x, d.z), dt = horiz > .01 ? CELL * .45 / horiz : max;
+  for (let t = 0; t <= best + dt; t += dt) for (let i = -1; i < 2; i += 2) { const k = key(Math.floor((o.x + d.x * t + i * 1.2) / CELL), Math.floor((o.z + d.z * t + i * 1.2) / CELL)); if (k === lk) continue; lk = k; const l = cells.get(k); if (l) for (const c of l) if (c.on && c.mark !== s && !c.ghost) { c.mark = s; const h = rayCol(o, d, c, best); if (h < best) { best = h; col = c; n.copy(N); } } }
+  if (terrain) { let p = 0; for (let t = 1; t <= best + 1; t += 1.2) { const tt = Math.min(t, best); if (o.y + d.y * tt < phys.H(o.x + d.x * tt, o.z + d.z * tt)) { let a = p, b = tt; for (let i = 0; i < 6; i++) { const m = (a + b) / 2; o.y + d.y * m < phys.H(o.x + d.x * m, o.z + d.z * m) ? b = m : a = m; } best = a; col = 'ground'; phys.normal(o.x + d.x * a, o.z + d.z * a, n); break; } p = tt; if (tt === best) break; } }
+  return { t: best, hit: best < max, col, n };
+};
+phys.clear = (a, b) => { const d = b.clone().sub(a), l = d.length(); return !phys.ray(a, d.divideScalar(l || 1), l - .2).hit; };
