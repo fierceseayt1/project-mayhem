@@ -1,0 +1,126 @@
+// Where everything is. Each save has a seed; the seed grows the biomes and deals the districts, roads, rest stops and oddities out across a map 4.4 km wide.
+// Districts are drawn in their own fixed coordinates ("local") and moved into place, so they stay hand-built wherever they land.
+import { rng, fbm, noise, lerp, clamp, smooth, wrapA } from './core.js';
+export const RIM = 2200, CAVE = { x: 2200, z: 2200, r: 21 }, TOWER = { x: -2200, z: -2200, r: 24 }, FAR = 2040; // the two rooms that are not really on the map sit out past its corners
+export const inside = (x, z) => x > FAR && z > FAR ? CAVE : x < -FAR && z < -FAR ? TOWER : null;
+// centre in local coordinates, radius of the place itself, and where its own hills take over (r0) from the wild ones (r1)
+const D = {
+  village: { cx: 0, cz: 0, r: 46, r0: 62, r1: 98 }, lake: { cx: -92, cz: 6, r: 52, r0: 62, r1: 100, road: [[-36, 3], [-46, 5]] }, annex: { cx: 62, cz: 60, r: 36, r0: 40, r1: 72, road: [[32, 28], [44, 40], [56, 42]] }, gloam: { cx: 64, cz: -60, r: 38, r0: 42, r1: 74, road: [[32, -30], [44, -42], [58, -54]] },
+  farm: { cx: -46, cz: 66, r: 30, r0: 36, r1: 66, road: [[-20, 32], [-36, 50], [-46, 58]] }, quarry: { cx: -58, cz: -64, r: 32, r0: 50, r1: 80, road: [[-30, -32], [-44, -46], [-54, -56]] },
+  tundra: { cx: 0, cz: 0, r: 34, r0: 38, r1: 70, face: 0, road: [[0, 46], [0, 28], [0, 14]] }, dunes: { cx: 0, cz: 0, r: 34, r0: 38, r1: 70, face: 0, road: [[0, 46], [0, 28], [0, 14]] }, start: { cx: 0, cz: 0, r: 16, r0: 8, r1: 26, face: 0, road: [[0, 12], [0, 0]] },
+};
+export const ZONES = {
+  village: { name: 'Wobble Town', sub: 'Twinned with nowhere', c: '#8ccf4d' }, lake: { name: 'Stinky Lake', sub: 'Swimming by appointment', c: '#6fd0a0' }, annex: { name: 'The Jungle Office', sub: 'Records dept. Do not feed', c: '#3f9a3c' }, gloam: { name: 'The Dark Forest', sub: 'Lighting budget: denied', c: '#6a3fc0' }, farm: { name: 'Chicken Farm', sub: 'The chickens saw everything', c: '#e8bd4a' }, quarry: { name: 'Signature Heights', sub: 'Mind the quill', c: '#a99aa8' },
+  tundra: { name: 'The Frozen Bank', sub: 'Accounts closed for winter', c: '#dfeefa' }, dunes: { name: 'The Dry Cleaners', sub: 'Shirts ready since 1974', c: '#f0cf86' }, start: { name: 'Nowhere in Particular', sub: 'You are here, apparently', c: '#a8d65a' },
+  swamp: { name: 'The Soggy Files', sub: 'Please do not wring out the paperwork', c: '#6f8450' }, candy: { name: 'The Break Room', sub: 'Everything is edible. Nothing is healthy', c: '#ff9fd0' }, scrap: { name: 'Lost and Found', sub: 'Mostly lost', c: '#c07a4c' }, ember: { name: 'The Burning Deadline', sub: 'It was due yesterday', c: '#5c3340' }, autumn: { name: 'The Leaf Office', sub: 'Everyone here is on leave', c: '#e07b32' },
+};
+const EXITS = [[[17, 17], [32, 28], [50, 46]], [[18, -16], [32, -30], [50, -48]], [[-22, 0], [-36, 3], [-72, 4]], [[-14, 20], [-24, 36], [-40, 62]], [[-18, -17], [-30, -32], [-50, -53]], [[0, 22], [2, 40], [-1, 58], [0, 84]]];
+export const W = { seed: 0, d: {}, order: [], roads: [], stops: [], sites: [], flat: [], spots: [], regs: [] };
+const CELL = 24, segs = new Map(), flats = new Map(), ck = (i, j) => i * 4096 + j;
+const cellAdd = (map, x0, z0, x1, z1, m, v) => { for (let i = Math.floor((Math.min(x0, x1) - m) / CELL); i <= Math.floor((Math.max(x0, x1) + m) / CELL); i++) for (let j = Math.floor((Math.min(z0, z1) - m) / CELL); j <= Math.floor((Math.max(z0, z1) + m) / CELL); j++) { const k = ck(i, j); map.has(k) ? map.get(k).push(v) : map.set(k, [v]); } };
+export const mk = (x, z, a = 0, cx = 0, cz = 0, o = {}) => ({ x, z, a, cx, cz, c: Math.cos(a), s: Math.sin(a), ...o });
+export const toW = (d, x, z) => { const dx = x - d.cx, dz = z - d.cz; return [d.x + dx * d.c + dz * d.s, d.z - dx * d.s + dz * d.c]; };
+export const toL = (d, x, z) => { const dx = x - d.x, dz = z - d.z; return [d.cx + dx * d.c - dz * d.s, d.cz + dx * d.s + dz * d.c]; };
+export const at = (id, x, z) => toW(W.d[id], x, z);
+export const rim = a => RIM + 22 * Math.sin(a * 5 + W.seed % 7) + 13 * Math.sin(a * 9) + 6 * Math.sin(a * 23);
+export function pathD(x, z) { const l = segs.get(ck(Math.floor(x / CELL), Math.floor(z / CELL))); let d = 99; if (l) for (const [a, b, c, e] of l) { const dx = c - a, dz = e - b, t = clamp(((x - a) * dx + (z - b) * dz) / (dx * dx + dz * dz)), q = Math.hypot(x - a - dx * t, z - b - dz * t); if (q < d) d = q; } return d; }
+const road = pts => { W.roads.push(pts); for (let i = 0; i < pts.length - 1; i++) { const [a, b] = pts[i], [c, d] = pts[i + 1]; if (Math.hypot(c - a, d - b) > .5) cellAdd(segs, a, b, c, d, 9, [a, b, c, d]); } };
+// a road that bends round the middle of the map instead of cutting through town
+function wander(r, A, B, sway) { const a0 = Math.atan2(A[1], A[0]), a1 = Math.atan2(B[1], B[0]), r0 = Math.hypot(...A), r1 = Math.hypot(...B), da = wrapA(a1 - a0), n = Math.max(3, Math.ceil(Math.hypot(A[0] - B[0], A[1] - B[1]) / 34)), p1 = r() * 6.28, p2 = r() * 6.28, out = []; for (let i = 1; i < n; i++) { const t = i / n, e = Math.sin(t * Math.PI), a = a0 + da * smooth(0, 1, t) + e * Math.sin(t * 9 + p1) * sway * .003, q = lerp(r0, r1, t) + e * Math.sin(t * 7 + p2) * sway; out.push([Math.cos(a) * q, Math.sin(a) * q]); } return out; }
+// a road between two places that are not too far apart, with a bit of a wiggle
+function lane(r, A, B, sway) { const L = Math.hypot(B[0] - A[0], B[1] - A[1]), n = Math.max(2, Math.ceil(L / 34)), nx = -(B[1] - A[1]) / L, nz = (B[0] - A[0]) / L, p = r() * 6.28, q = 1.5 + r() * 2, out = [A]; for (let i = 1; i < n; i++) { const t = i / n, k = Math.sin(t * Math.PI) * Math.sin(t * q * 3.14 + p) * sway; out.push([A[0] + (B[0] - A[0]) * t + nx * k, A[1] + (B[1] - A[1]) * t + nz * k]); } out.push(B); return out; }
+const dodge = (pts, keep) => { for (const p of pts) for (const d of W.order) { if (keep.includes(d.id)) continue; const m = d.r + 30, x = p[0] - d.x, z = p[1] - d.z, q = Math.hypot(x, z) || 1; if (q < m) { p[0] = d.x + x / q * m; p[1] = d.z + z / q * m; } } return pts; };
+const HAND = ['lake', 'annex', 'gloam', 'farm', 'quarry', 'tundra', 'dunes']; export const BIOMES = [...HAND, 'swamp', 'candy', 'scrap', 'ember', 'autumn'];
+export function deal(seed) {
+  Object.assign(W, { seed, d: {}, order: [], roads: [], stops: [], sites: [], flat: [], spots: [], regs: [] }); segs.clear(); flats.clear(); const r = rng(seed ^ 0x5bd1e995); for (let i = 0; i < 5; i++) r();
+  W.d.village = mk(0, 0, 0, 0, 0, { ...D.village, id: 'village' }); const S = W.spots, seeds = [{ id: 'village', x: 0, z: 0, core: 175, want: .35 + r() * r() * 2.2, main: 1 }]; S.push({ id: 'village', x: 0, z: 0, n: 0 });
+  // the famous places land anywhere, as long as nobody has to share
+  const spot = (q0, q1, gap, same) => { let best = null, bs = -1e9; for (let t = 0; t < 260; t++) { const a = r() * 6.283, q = Math.sqrt(lerp(q0 * q0, q1 * q1, r())), x = Math.cos(a) * q, z = Math.sin(a) * q; let m = 1e9, bad = 0; for (const s of seeds) { const d = Math.hypot(s.x - x, s.z - z); m = Math.min(m, d); const g = same(s); if (d < g) bad += g - d; } const sc = Math.min(0, m - gap) * 2 - bad + r() * 8; if (sc > bs) { bs = sc; best = [x, z, m]; } if (m >= gap && !bad) break; } return best; };
+  const seal = ['lake', 'annex', 'gloam'], ids = [...HAND].map(v => [r(), v]).sort((a, b) => a[0] - b[0]).map(v => v[1]).sort((a, b) => seal.includes(b) - seal.includes(a)); ids.push('start'); const size = () => .3 + Math.pow(r(), 1.7) * 3.1; // most countries are big, some are enormous, a few are not
+  for (const id of ids) {
+    const o = D[id], st = id === 'start', [x, z] = spot(st ? 400 : 440, st ? 480 : 1560, st ? 260 : 430, s => seal.includes(id) && seal.includes(s.id) ? 800 : st && s.id === 'village' ? 380 : 0), fl = o.face ?? Math.atan2(-o.cx, -o.cz);
+    W.d[id] = mk(x, z, wrapA(Math.atan2(-x, -z) - fl + (r() - .5) * .7), o.cx, o.cz, { ...o, id }); seeds.push({ id, x, z, core: st ? 125 : 195, want: st ? .04 : size(), main: 1 }); if (!st) S.push({ id, x, z, n: 1, main: 1 }); else S.push({ id, x, z, n: 0, main: 1 });
+  } for (const id in W.d) W.order.push(W.d[id]);
+  for (const id of ['swamp', 'candy', 'scrap', 'ember', 'autumn'].map(v => [r(), v]).sort((a, b) => a[0] - b[0]).map(v => v[1])) { const [x, z] = spot(330, 1650, 400, () => 0); seeds.push({ id, x, z, core: 150, want: size() }); }
+  for (let i = 0, n = 5 + (r() * 6 | 0); i < n; i++) { const [x, z] = spot(330, 2150, 380, () => 0); seeds.push({ id: null, x, z, core: 90, want: size() }); }
+  grow(r, seeds);
+  // spots: places to be sent to, a few hundred metres apart, well inside whatever country they belong to
+  const deep = (x, z, id, m) => { for (let i = 0; i < 8; i++) { const a = i * .785, b = biome(x + Math.sin(a) * m, z + Math.cos(a) * m); if (b.a !== id) return false; } return Math.hypot(x, z) < RIM - 130 && biome(x, z).a === id; }, room = (x, z, m) => W.order.every(d => Math.hypot(d.x - x, d.z - z) > d.r1 + 42) && S.every(s => s.main || !s.n || Math.hypot(s.x - x, s.z - z) > m), num = {};
+  const add = (x, z, id) => S.push({ id, x, z, n: num[id] = (num[id] || 1) + 1, ry: r() * 6.283 });
+  for (const R of W.regs) if (R.id !== 'village' && R.id !== 'start') { const L = R.cells.map(c => [c.x, c.z, Math.hypot(c.x - R.x, c.z - R.z)]).sort((a, b) => a[2] - b[2]); for (const [x, z] of L) if (deep(x, z, R.id, 62) && room(x, z, 170)) { add(x, z, R.id); break; } }
+  for (let t = 0; t < 2600; t++) { const a = r() * 6.283, q = Math.sqrt(r()) * (RIM - 130), x = Math.cos(a) * q, z = Math.sin(a) * q, id = biome(x, z).a; if (id === 'start' || id === 'village' || !room(x, z, t < 1500 ? 370 : 300) || !deep(x, z, id, 62)) continue; add(x, z, id); }
+  for (const id of BIOMES) for (let k = 0, m = 230; k < 400 && S.filter(s => s.id === id && !s.main).length < 3; k++) { const L = W.regs.filter(R => R.id === id), R = L[r() * L.length | 0], c = R.cells[r() * R.cells.length | 0], x = c.x + (r() - .5) * 90, z = c.z + (r() - .5) * 90; if (k % 40 === 39) m *= .8; if (deep(x, z, id, k < 200 ? 50 : 25) && room(x, z, m)) add(x, z, id); }
+  // roads: town to every famous place, those to their neighbours, and lanes out to everywhere else
+  for (const e of EXITS) road(e); const door = {}; for (const id of ids) door[id] = toW(W.d[id], ...D[id].road[0]); const an = p => Math.atan2(p[1], p[0]);
+  for (const id of ids) { const d = W.d[id], Q = door[id], a = an(Q), e = EXITS.map(p => p.at(-1)).sort((u, v) => Math.abs(wrapA(an(u) - a)) - Math.abs(wrapA(an(v) - a)))[0]; const w = [e, ...dodge(wander(r, e, Q, 34), ['village', id]), ...D[id].road.map(p => toW(d, ...p))]; road(w); w.main = 1; w.to = id; }
+  const ring = [...ids].sort((a, b) => an(door[a]) - an(door[b])); ring.forEach((id, i) => { const o = ring[(i + 1) % ring.length]; if (Math.abs(wrapA(an(door[id]) - an(door[o]))) < 1.7) road([door[id], ...dodge(wander(r, door[id], door[o], 26), [id, o]), door[o]]); });
+  const net = [...EXITS.map(e => e.at(-1)), ...ids.map(id => door[id])], left = S.filter(s => !s.main && s.id !== 'village'); while (left.length) { let b = null; for (const s of left) for (const p of net) { const q = Math.hypot(s.x - p[0], s.z - p[1]); if (!b || q < b[0]) b = [q, s, p]; } left.splice(left.indexOf(b[1]), 1); const P = [b[1].x, b[1].z]; const l = lane(r, b[2], P, 24); dodge(l.slice(1, -1), []); road(l); net.push(P); if (r() < .4) { const o = net.filter(p => p !== b[2] && p !== P).sort((u, v) => Math.hypot(u[0] - P[0], u[1] - P[1]) - Math.hypot(v[0] - P[0], v[1] - P[1]))[0]; if (o && Math.hypot(o[0] - P[0], o[1] - P[1]) < 420) { const k = lane(r, P, o, 24); dodge(k.slice(1, -1), []); road(k); } } }
+  for (const s of S) if (!s.main && s.id !== 'village') flatten(s, 17, 34);
+  // rest stops along the roads
+  const far = (x, z, m) => W.order.every(d => Math.hypot(x - d.x, z - d.z) > d.r + m) && S.every(s => s.main || Math.hypot(x - s.x, z - s.z) > 44), apart = (x, z, m) => W.stops.every(s => Math.hypot(s.x - x, s.z - z) > m) && W.sites.every(s => Math.hypot(s.x - x, s.z - z) > m); let n = 0;
+  for (const p of W.roads) { let run = 90 + r() * 60; for (let i = 0; i < p.length - 1; i++) { const [a, b] = p[i], [c, d] = p[i + 1], L = Math.hypot(c - a, d - b); run -= L; if (run > 0) continue; const dx = (c - a) / L, dz = (d - b) / L, s = r() < .5 ? 1 : -1, t = r(), x = a + dx * L * t - dz * s * 7.4, z = b + dz * L * t + dx * s * 7.4; if (!far(x, z, 26) || !apart(x, z, 110) || pathD(x, z) < 6) continue; run = 230 + r() * 120; W.stops.push({ x, z, ry: Math.atan2(dz * s, -dx * s), n: n++, k: ['bench', 'vend', 'patrol', 'bench', 'barrels', 'patrol'][n % 6] }); } }
+  // oddities off the beaten track
+  const kinds = ['camp', 'cannon', 'coop', 'stamp', 'chairs', 'wheels', 'camp', 'cannon', 'chairs', 'stamp', 'coop', 'camp', 'cannon', 'wheels', 'chairs', 'camp', 'cannon', 'stamp', 'camp', 'chairs', 'cannon', 'coop', 'wheels', 'camp'], MANY = 104; for (let t = 0; t < 5200 && W.sites.length < MANY; t++) { const a = r() * 6.283, q = 150 + Math.sqrt(r()) * (RIM - 220), x = Math.cos(a) * q, z = Math.sin(a) * q; if (q > rim(a) - 34 || !far(x, z, 48) || !apart(x, z, 120)) continue; const pd = pathD(x, z); if (pd < 15) continue; const k = W.sites.length; W.sites.push({ x, z, ry: r() * 6.283, n: k, k: kinds[k % kinds.length] }); }
+  for (const s of W.stops) flatten(s, 7, 11); for (const s of W.sites) flatten(s, 9, 16);
+}
+function flatten(s, r0, r1) { s.h = Math.max(2.6, wild(s.x, s.z)); s.r0 = r0; s.r1 = r1; W.flat.push(s); cellAdd(flats, s.x, s.z, s.x, s.z, r1, s); }
+export const flatAt = (x, z) => flats.get(ck(Math.floor(x / CELL), Math.floor(z / CELL)));
+// which district's countryside is this? a: nearest, b: runner-up, w: how much b shows through at the border
+const res = { a: 'village', b: 'village', w: 0 };
+// The country grows like mould on bread. Scattered points 125 m apart are shared out between a couple of dozen seeds: each takes the points next to
+// what it already has, some much faster than others, and never evenly. So no two are the same size or shape, and any of them can end up anywhere.
+const GC = 125, GN = Math.ceil((RIM + 260) / GC), BC = 50; let cells = [], near = new Map();
+function grow(r, seeds) {
+  near = new Map(); cells = []; const w = GN * 2 + 1, all = []; for (let j = 0; j < w; j++) for (let i = 0; i < w; i++) { const c = { i, j, x: (i - GN + (r() - .5) * 1.05) * GC, z: (j - GN + (r() - .5) * 1.05) * GC, R: null }; cells.push(c); if (Math.hypot(c.x, c.z) < RIM + 190) all.push(c); }
+  const next = c => [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([a, b]) => c.i + a < 0 || c.i + a >= w ? null : cells[(c.j + b) * w + c.i + a]).filter(q => q && Math.hypot(q.x, q.z) < RIM + 190);
+  const regs = W.regs = seeds.map(s => ({ ...s, cells: [], edge: new Set(), k: r() * 900, dir: r() * 6.283, pull: r() * .55 })), take = (R, c) => { c.R = R; R.cells.push(c); for (const Q of regs) Q.edge.delete(c); for (const q of next(c)) if (!q.R) R.edge.add(q); };
+  for (const R of regs) if (R.main) { const c = all.reduce((a, b) => Math.hypot(b.x - R.x, b.z - R.z) < Math.hypot(a.x - R.x, a.z - R.z) ? b : a); c.x = R.x; c.z = R.z; }
+  for (const R of [...regs].sort((a, b) => (b.id === 'start') - (a.id === 'start'))) { const L = all.filter(c => !c.R && Math.hypot(c.x - R.x, c.z - R.z) < R.core).sort((a, b) => Math.hypot(a.x - R.x, a.z - R.z) - Math.hypot(b.x - R.x, b.z - R.z)); for (const c of L) take(R, c); }
+  for (const R of regs) if (!R.cells.length) { const c = all.filter(q => !q.R).sort((a, b) => Math.hypot(a.x - R.x, a.z - R.z) - Math.hypot(b.x - R.x, b.z - R.z))[0]; if (c) take(R, c); }
+  const cost = (R, c) => { const dx = c.x - R.x, dz = c.z - R.z, d = Math.hypot(dx, dz); return d * (1 - R.pull * Math.cos(Math.atan2(dz, dx) - R.dir)) * (.35 + 1.5 * noise(c.x * .0042 + R.k, c.z * .0042)) + 190 * noise(c.x * .013, c.z * .013 + R.k); };
+  for (;;) { let R = null, m = 1e9; for (const Q of regs) if (Q.edge.size && Q.cells.length / Q.want < m) { m = Q.cells.length / Q.want; R = Q; } if (!R) break; let c = null, b = 1e9; for (const q of R.edge) { const v = cost(R, q); if (v < b) { b = v; c = q; } } take(R, c); }
+  // the ones without a name become whatever their neighbours are not
+  for (const R of regs) if (!R.id) { const by = new Set(); for (const c of R.cells) for (const q of next(c)) if (q.R !== R) by.add(q.R.id); const L = BIOMES.filter(id => !by.has(id)); R.id = L[r() * L.length | 0] || 'autumn'; }
+  for (const R of regs) { R.edge = null; const live = R.cells.filter(c => Math.hypot(c.x, c.z) < RIM - 60), rim = live.filter(c => next(c).some(q => q.R !== R)); let b = -1; if (!R.main) for (const c of live) { let d = RIM - Math.hypot(c.x, c.z); for (const q of rim) d = Math.min(d, Math.hypot(q.x - c.x, q.z - c.z)); if (d > b) { b = d; R.x = c.x; R.z = c.z; } } } // a good place for its name
+  const n = {}; for (const R of regs) R.n = n[R.id] = (n[R.id] || 0) + 1;
+}
+// the points that could matter anywhere in a 50 m square. Most squares lie deep inside one country, and then there is nothing to work out
+const cand = (i, j) => { const k = ck(i + 80, j + 80); let l = near.get(k); if (!l) { const x = (i + .5) * BC, z = (j + .5) * BC, w = GN * 2 + 1, ci = Math.round(x / GC) + GN, cj = Math.round(z / GC) + GN, q = []; for (let b = Math.max(0, cj - 3); b <= Math.min(w - 1, cj + 3); b++) for (let a = Math.max(0, ci - 3); a <= Math.min(w - 1, ci + 3); a++) { const c = cells[b * w + a]; if (c.R) q.push([Math.hypot(c.x - x, c.z - z), c]); } q.sort((a, b) => a[0] - b[0]); const lim = (q[0]?.[0] ?? 0) + 305; l = q.filter(v => v[0] < lim).map(v => v[1]); l.one = l.every(c => c.R.id === l[0].R.id) ? l[0]?.R.id || 'village' : null; near.set(k, l); } return l; };
+export function biome(x, z) {
+  const L = cand(Math.floor(x / BC), Math.floor(z / BC)); if (L.one) { res.a = res.b = L.one; res.w = 0; return res; }
+  const wx = x + (fbm(x * .008 + 7, z * .008) - .5) * 175, wz = z + (fbm(x * .008, z * .008 + 31) - .5) * 175; let A = L[0].R.id, B = null, da = 1e9, db = 1e9;
+  for (const c of L) { const q = Math.hypot(wx - c.x, wz - c.z), id = c.R.id; if (q < da) { if (id !== A) { B = A; db = da; A = id; } da = q; } else if (id !== A && q < db) { B = id; db = q; } }
+  res.a = A; res.b = B || A; res.w = B ? .5 * smooth(44, 0, db - da) : 0; return res;
+}
+const hills = { // the wild ground of each biome
+  meadow: (x, z) => 5.4 + (fbm(x * .022 + 3, z * .022) - .5) * 8 + (fbm(x * .006 + 20, z * .006) - .5) * 15,
+  lake: (x, z) => 4 + (fbm(x * .02 + 3, z * .02) - .5) * 6 + (fbm(x * .007, z * .007 + 9) - .5) * 8,
+  annex: (x, z) => 4.4 + (fbm(x * .03, z * .03) - .5) * 9, gloam: (x, z) => 5 + (fbm(x * .045, z * .045) - .5) * 8 + (noise(x * .012, z * .012) - .5) * 6,
+  farm: (x, z) => 5.6 + (fbm(x * .014, z * .014) - .5) * 13,
+  quarry: (x, z) => { const q = (7 + (fbm(x * .011, z * .011) - .35) * 26) / 3, i = Math.floor(q); return (i + smooth(.5, 1, q - i)) * 3 + (noise(x * .2, z * .2) - .5) * .5; },
+  tundra: (x, z) => 8.5 + (fbm(x * .013 + 40, z * .013) - .5) * 22 + (noise(x * .06, z * .06) - .5) * 1.6,
+  dunes: (x, z) => { const f = fbm(x * .01, z * .01) * 9; return 4 + (1 - Math.abs(Math.sin(x * .035 + z * .02 + f))) * 6 + (noise(x * .02, z * .02) - .5) * 4; },
+  swamp: (x, z) => 2.9 + (fbm(x * .05, z * .05) - .45) * 3.4, candy: (x, z) => 5.5 + Math.sin(x * .045 + fbm(x * .01, z * .01) * 5) * 2.2 + Math.cos(z * .04) * 2.2 + (fbm(x * .009, z * .009) - .5) * 9,
+  scrap: (x, z) => { const q = (6 + (fbm(x * .016 + 9, z * .016) - .4) * 15) / 2, i = Math.floor(q); return (i + smooth(.35, 1, q - i)) * 2 + (noise(x * .3, z * .3) - .5) * .5; }, ember: (x, z) => 6 + Math.abs(noise(x * .025, z * .025) - .5) * 17 + (fbm(x * .01, z * .01 + 40) - .5) * 14, autumn: (x, z) => 5.4 + (fbm(x * .018 + 60, z * .018) - .5) * 14,
+}; hills.village = hills.start = hills.meadow;
+export function wild(x, z) { const { a, b, w } = biome(x, z); let h = hills[a](x, z); if (w > .004) h = lerp(h, hills[b](x, z), w); return h < 2.4 ? 2.4 - (2.4 - h) * .12 : h; }
+export const HILL = [-126, 6, 24]; // the lump of mountain behind the waterfall, in the lake's own coordinates
+function own(id, x, z) { // hand-shaped ground, in local coordinates
+  let h = 3.2 + (fbm(x * .022 + 3, z * .022) - .5) * 9; const d = D[id], q = Math.hypot(x - d.cx, z - d.cz);
+  if (id === 'village') return lerp(Math.max(h, 1.8), 3, smooth(48, 32, q));
+  if (id === 'farm') return lerp(Math.max(h, 2.2), 6 + (fbm(x * .05, z * .05) - .5) * 2, smooth(26, 8, q));
+  if (id === 'annex') return lerp(Math.max(h, 1.8), 1.7 + (noise(x * .09, z * .09) - .5) * 1.1, smooth(38, 24, q));
+  if (id === 'gloam') { h = lerp(Math.max(h, 1.8), 2.4 + (fbm(x * .07, z * .07) - .5) * 5, smooth(38, 24, q)); return lerp(h, 2.4 + (fbm(64 * .07, -60 * .07) - .5) * 5, smooth(9.5, 5.6, q)); }
+  if (id === 'quarry') { const dx = x - d.cx, dz = z - d.cz, t = Math.max(0, Math.cos(Math.atan2(dz, dx) - .83)), w = lerp(4, 24, t ** 5); return lerp(Math.max(h, 2.2), 11.5 + (fbm(x * .06, z * .06) - .5) * 1.6, smooth(24 + w, 24, q)); }
+  if (id === 'tundra') return lerp(6.5 + (fbm(x * .05, z * .05) - .5) * 5, 6, smooth(34, 22, q)); if (id === 'dunes') return lerp(4.5 + (fbm(x * .05, z * .05) - .5) * 5, 4, smooth(34, 22, q));
+  if (id === 'start') return 4.6;
+  h = Math.max(h, 1.8); const e = Math.hypot((x + 72) / 30, (z - 6) / 26) + (noise(x * .1, z * .1) - .5) * .16; h = lerp(h, 1.5, smooth(1.5, 1.05, e)); h = lerp(h, -3, smooth(1.02, .62, e)); h = lerp(h, 2.1, smooth(9, 5.5, Math.hypot(x + 74, z + 3))); // lake and island
+  const u = Math.hypot(x - HILL[0], z - HILL[1]); h += smooth(HILL[2], HILL[2] - 6, u) * (20 + fbm(x * .05, z * .05) * 10); if (x < -94 && Math.abs(z - 6) < 5 && x > -113) h = lerp(1.1, h, smooth(3.2, 4.8, Math.abs(z - 6))); return h; // and the secret cave
+}
+export function heightAt(x, z) {
+  const IN = inside(x, z); if (IN === TOWER) return Math.hypot(x - IN.x, z - IN.z) < IN.r + 2 ? 3 : 1; if (IN) { const q = Math.hypot(x - CAVE.x, z - CAVE.z), n = noise(x * .3, z * .3); return lerp(3 + n * .35 * smooth(6, 10, q), 34, smooth(CAVE.r + 1.5, CAVE.r + 5, q + n * 1.4)); } // inside the Town Hall's mouth
+  const r = Math.hypot(x, z), R = rim(Math.atan2(z, x)); if (r > R + 40) return 34; let h = null;
+  for (const d of W.order) { const q = Math.hypot(x - d.x, z - d.z); if (q < d.r1) { const [lx, lz] = toL(d, x, z), k = smooth(d.r1, d.r0, q), o = own(d.id, lx, lz); h = k >= 1 ? o : lerp(wild(x, z), o, k); break; } }
+  h ??= wild(x, z); const F = flatAt(x, z); if (F) for (const s of F) h = lerp(h, s.h, smooth(s.r1, s.r0, Math.hypot(x - s.x, z - s.z)));
+  const pd = pathD(x, z); if (pd < 5) h -= .12 * smooth(5, 1, pd); return h + smooth(R, R + 6, r) * (20 + fbm(x * .05, z * .05) * 14);
+}

@@ -1,0 +1,59 @@
+// The Ordnance Survey of Somewhere Else: one sheet, the whole world, redrawn for every new errand.
+import { G, V, clamp, smooth } from './core.js';
+import { W, ZONES, RIM, inside, biome, heightAt, rim, at } from './layout.js';
+import { phys } from './physics.js';
+import { quests } from './quests.js';
+import { absurd } from './absurd.js';
+import { sfx } from './audio.js';
+const N = 300, SPAN = 2290, S = 736, $ = s => document.querySelector(s); let base = null, cv = null, wired = false;
+const px = x => ((x - map.view.x) * map.view.z / SPAN + 1) * S / 2, pz = z => ((z - map.view.y) * map.view.z / SPAN + 1) * S / 2, un = (v, ax) => (v / S * 2 - 1) * SPAN / map.view.z + (ax ? map.view.y : map.view.x), seen = (x, y, m = 20) => x > -m && y > -m && x < S + m && y < S + m, hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const INK = '#241a3a', PAPER = '#fff4dc';
+// little pictures, one character per pixel
+const PIX = {
+  hall: ['....v....', '...vvv...', '..vvvvv..', '.vvvvvvv.', '.ppppppp.', '.pypppyp.', '.ppp#ppp.', '.ppp#ppp.'], seal: ['.rrrrr.', 'rrwwwrr', 'rwrrrwr', 'rwrrrwr', 'rrwwwrr', '.rrrrr.', '.r...r.', '.r...r.'], loo: ['.ppppp.', '.bbbbb.', '.bwwwb.', '.bbbbb.', '.bbbyb.', '.bbbbb.', '.bbbbb.'],
+  ask: ['.yyyy.', 'yy##yy', 'yyyy#y', 'yyy#yy', 'yyyyyy', 'yyy#yy', '.yyyy.'], star: ['...k...', '..kkk..', 'kkkwkkk', '.kkwkk.', '.kkkkk.', '.kkwkk.', 'kk...kk'], tower: ['..r..', '..#..', '.vvv.', '.yvy.', '.vvv.', '.yvy.', '.vvv.', '.yvy.', '.v#v.'],
+  flag: ['#vvvvv.', '#vvvvvv', '#vvvvv.', '#vv....', '#......', '#......', '#......'], mouth: ['.vvvvvv.', 'vvvvvvvv', 'v#w#w#wv', 'v######v', 'vrrrrrrv', 'v#w#w#wv', '.vvvvvv.'], lake: [],
+}, C = { v: '#8f7bff', p: PAPER, y: '#ffc93c', '#': INK, r: '#ef3e4a', w: '#ffffff', b: '#5aa8f2', k: '#ff5fc0' };
+function stampPix(c, k, x, y, s = 3) { const P = PIX[k], w = P[0].length, h = P.length, X = Math.round(x - w * s / 2), Y = Math.round(y - (k === 'flag' ? h : h / 2) * s); for (let pass = 0; pass < 2; pass++) for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const q = P[j][i]; if (q === '.') continue; if (!pass) { c.fillStyle = INK; c.fillRect(X + i * s - s, Y + j * s - s, s * 3, s * 3); } else { c.fillStyle = C[q]; c.fillRect(X + i * s, Y + j * s, s, s); } } }
+function label(c, s, x, y, size = 25) { if (size > 30 && s.length > 13) { const w = s.split(' '), k = w.length > 3 ? 2 : w.length - 1 || 1; label(c, w.slice(0, k).join(' '), x, y - size * .36, 30); label(c, w.slice(k).join(' '), x, y + size * .36, 30); return; } size = Math.min(size, 34); c.font = `${size}px 'Jersey 10',system-ui,sans-serif`; c.textAlign = 'center'; c.textBaseline = 'middle'; const w = c.measureText(s).width / 2 + 4; x = clamp(x, w, S - w); c.lineWidth = 6; c.lineJoin = 'round'; c.strokeStyle = INK; c.strokeText(s, x, y); c.fillStyle = '#ffffff'; c.fillText(s, x, y); }
+export const map = {
+  // done once per world, while the loading bar is up
+  survey() {
+    base = document.createElement('canvas'); base.width = base.height = N; const c = base.getContext('2d'), D = c.createImageData(N, N), col = {}; for (const k in ZONES) col[k] = hex(ZONES[k].c); const H = new Float32Array(N * N), st = SPAN * 2 / N;
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) { const x = (i + .5) * st - SPAN, z = (j + .5) * st - SPAN; H[j * N + i] = Math.hypot(x, z) > RIM + 90 || inside(x, z) ? 34 : heightAt(x, z); }
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+      const x = (i + .5) * st - SPAN, z = (j + .5) * st - SPAN, h = H[j * N + i], r = Math.hypot(x, z), R = rim(Math.atan2(z, x)); let q; if (r > R - 2) { const e = r > R + 34; q = e ? [58, 44, 92] : [122, 106, 150]; const k = e ? 1 : .8 + ((i + j) % 3) * .12; q = q.map(v => v * k); }
+      else { const b = biome(x, z), A = col[b.a], B = col[b.b], mix = b.w > .25 && (i + j) % 2; q = [...(mix ? B : A)]; const dh = h - H[Math.max(0, j - 1) * N + Math.max(0, i - 1)], s = 1 + clamp(Math.round(dh * 1.1) * .055, -.24, .16) + ((i * 7 + j * 13) % 11 === 0 ? -.05 : 0); q = q.map(v => v * s); if (h < phys.water - .3) q = h < -1.4 ? [47, 127, 208] : [90, 178, 240]; }
+      const o = (j * N + i) * 4; for (let k = 0; k < 3; k++) D.data[o + k] = clamp(q[k], 0, 255); D.data[o + 3] = 255;
+    } c.putImageData(D, 0, 0);
+  },
+  view: { z: 1, x: 0, y: 0 },
+  open() {
+    if (!wired) {
+      wired = true; cv = $('#map-c'); cv.width = cv.height = S; const pts = new Map(); let moved = 0, d0 = 0; const spot = e => { const b = cv.getBoundingClientRect(); return [(e.clientX - b.left) / b.width * S, (e.clientY - b.top) / b.height * S]; }, gap = () => { const [a, b] = [...pts.values()]; return Math.hypot(a[0] - b[0], a[1] - b[1]); };
+      cv.addEventListener('pointerdown', e => { cv.setPointerCapture(e.pointerId); pts.set(e.pointerId, spot(e)); if (pts.size === 1) moved = 0; if (pts.size === 2) { d0 = gap(); moved = 99; } });
+      cv.addEventListener('pointermove', e => { const p = pts.get(e.pointerId); if (!p) return; const q = spot(e); if (pts.size === 1) { moved += Math.hypot(q[0] - p[0], q[1] - p[1]); if (moved > 9) this.pan(p[0] - q[0], p[1] - q[1]); } pts.set(e.pointerId, q); if (pts.size === 2) { const d = gap(); if (d > d0 * 1.35) { this.zoom(1); d0 = d; } else if (d < d0 / 1.35) { this.zoom(-1); d0 = d; } } });
+      const up = e => { const p = pts.get(e.pointerId); pts.delete(e.pointerId); if (e.type === 'pointerup' && p && moved < 9 && !pts.size) this.mark(un(p[0], 0), un(p[1], 1)); }; cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+      cv.addEventListener('wheel', e => { e.preventDefault(); if ((this.wh || 0) > performance.now()) return; this.wh = performance.now() + 130; const [x, y] = spot(e); this.zoom(e.deltaY < 0 ? 1 : -1, x, y); }, { passive: false }); $('#map-in').addEventListener('click', () => { sfx('click'); this.zoom(1); }); $('#map-out').addEventListener('click', () => { sfx('click'); this.zoom(-1); });
+      $('#map-x').addEventListener('click', () => { G.way = null; sfx('click'); this.draw(); });
+    } this.view = { z: 1, x: 0, y: 0 }; this.draw();
+  },
+  fix() { const v = this.view, m = SPAN - SPAN / v.z; v.x = clamp(v.x, -m, m); v.y = clamp(v.y, -m, m); this.draw(); },
+  pan(dx, dy) { const v = this.view, k = 2 * SPAN / v.z / S; v.x += dx * k; v.y += dy * k; this.fix(); },
+  zoom(d, x = null, y = null) { const v = this.view, z = clamp(d > 0 ? v.z * 2 : v.z / 2, 1, 8); if (z === v.z) return; const me = this.me || { x: 0, z: 0 }; if (x === null) { if (v.z === 1) { v.x = me.x; v.y = me.z; } } else { const wx = un(x, 0), wz = un(y, 1), k = v.z / z; v.x = wx + (v.x - wx) * k; v.y = wz + (v.y - wz) * k; } v.z = z; this.fix(); },
+  mark(x, z) { let best = null, bd = 46 / this.view.z; for (const d of W.order) { const q = Math.hypot(d.x - x, d.z - z); if (q < bd) { bd = q; best = [d.x, d.z]; } } for (const l of absurd.looList) { const q = Math.hypot(l.x - x, l.z - z); if (q < Math.min(bd, 26)) { bd = q; best = [l.x, l.z]; } } for (const k of quests.kiosks) if (!G.save.seals.includes(k.id)) { const q = Math.hypot(k.pos.x - x, k.pos.z - z); if (q < Math.min(bd, 34)) { bd = q; best = [k.pos.x, k.pos.z]; } } if (best) [x, z] = best; const r = Math.hypot(x, z), R = rim(Math.atan2(z, x)) - 12; if (r > R) { x *= R / r; z *= R / r; } G.way = V(x, phys.H(x, z), z); sfx('stamphit'); this.draw(); },
+  draw() {
+    const c = cv.getContext('2d'), s = G.save, P = G.player, B = G.hall, me = this.me = G.cave ? B.pos : G.tower ? G.story.towerPos : P.pos, v = this.view, Z = v.z, near = Z > 1, q0 = N / Z; c.imageSmoothingEnabled = false; c.drawImage(base, (v.x / SPAN + 1) * N / 2 - q0 / 2, (v.y / SPAN + 1) * N / 2 - q0 / 2, q0, q0, 0, 0, S, S);
+    for (const [w, k] of [[near ? 11 : 6, 'rgba(36,26,58,.35)'], [near ? 7 : 3.5, '#e9c98c']]) { c.lineWidth = w; c.strokeStyle = k; c.lineJoin = c.lineCap = 'round'; for (const p of W.roads) { c.beginPath(); p.forEach(([x, z], i) => i ? c.lineTo(px(x), pz(z)) : c.moveTo(px(x), pz(z))); c.stroke(); } }
+    if (near) { c.fillStyle = '#b9720f'; for (const q of W.stops) c.fillRect(Math.round(px(q.x)) - 4, Math.round(pz(q.z)) - 4, 8, 8); } c.fillStyle = 'rgba(36,26,58,.75)'; if (near) for (const q of W.sites) { const X = Math.round(px(q.x)), Y = Math.round(pz(q.z)); c.fillRect(X - 5, Y - 1, 10, 3); c.fillRect(X - 1, Y - 5, 3, 10); }
+    // where to go, drawn as a dotted line from here
+    const t = G.way || quests.target?.(); if (t) { const x0 = px(me.x), y0 = pz(me.z), x1 = px(t.x), y1 = pz(t.z), L = Math.hypot(x1 - x0, y1 - y0); c.fillStyle = G.way ? '#8f7bff' : '#ff5fc0'; for (let i = 16; i < L - 8; i += 13) { const X = Math.round(x0 + (x1 - x0) * i / L), Y = Math.round(y0 + (y1 - y0) * i / L); c.fillRect(X - 3, Y - 3, 6, 6); } }
+    for (const l of absurd.looList) if (s.loos.includes(l.id) || s.check === l.id) stampPix(c, 'loo', px(l.x), pz(l.z), near ? 3 : 2);
+    stampPix(c, s.stage >= 5 && B.st === 'beaten' ? 'mouth' : 'hall', px(s.stage >= 5 ? B.pos.x : 0), pz(s.stage >= 5 ? B.pos.z : -33), 3); if (s.tower) stampPix(c, 'tower', px(G.story.towerPos.x), pz(G.story.towerPos.z), 3);
+    const fs = clamp(16 * S / (cv.clientWidth || S), 24, 36); if (near) { c.fillStyle = INK; for (const q of W.spots) if (!q.main && q.id !== 'village') { const X = Math.round(px(q.x)), Y = Math.round(pz(q.z)); if (!seen(X, Y)) continue; c.fillRect(X - 5, Y - 5, 10, 10); c.fillStyle = ZONES[q.id].c; c.fillRect(X - 3, Y - 3, 6, 6); c.fillStyle = INK; } } if (near) for (const R of W.regs) if (!R.main && seen(px(R.x), pz(R.z))) label(c, ZONES[R.id].name, px(R.x), pz(R.z), 24); const tiny = !near && (cv.clientWidth || S) < 430; for (const d of W.order) if ((!tiny || d.id === 'village') && seen(px(d.x), pz(d.z), 60)) label(c, ZONES[d.id].name, px(d.x), pz(d.z) + (d.id === 'village' ? 34 : -36), fs); if (!near && !tiny) { const put = W.order.map(d => [px(d.x), pz(d.z) + (d.id === 'village' ? 34 : -36), ZONES[d.id].name]); c.font = `21px 'Jersey 10',system-ui,sans-serif`; for (const R of [...W.regs].sort((a, b) => b.cells.length - a.cells.length)) { if (R.main) continue; const n = ZONES[R.id].name, w = c.measureText(n).width / 2 + 4, X = clamp(px(R.x), w, S - w), Y = pz(R.z); if (put.some(q => Math.abs(q[0] - X) < (q[2].length + n.length) * 5.4 && Math.abs(q[1] - Y) < 28)) continue; put.push([X, Y, n]); label(c, n, X, Y, 21); } } for (const F of G.story.folk) if (G.story.open(F)) stampPix(c, 'ask', px(F.p.x), pz(F.p.z), 3); const goal = quests.target?.(); if (goal) stampPix(c, 'star', px(goal.x), pz(goal.z), 4); if (G.way) stampPix(c, 'flag', px(G.way.x) + 8, pz(G.way.z), 4);
+    if (!G.tower && !G.cave) for (const q of G.co?.mates || []) if (q.s !== G.co.slot) { const X = px(q.at.x), Y = pz(q.at.z); for (const [k, f] of [[14, '#ffffff'], [11, INK], [8, '#5ee6c5']]) { c.beginPath(); c.arc(X, Y, k, 0, 7); c.fillStyle = f; c.fill(); } label(c, G.co.roster.find(m => m.slot === q.s)?.name || 'Friend', X, Y - 24, 26); }
+    // you
+    const a = P.camYaw, X = px(me.x), Y = pz(me.z); c.save(); c.translate(X, Y); c.rotate(Math.PI - a); for (const [k, f] of [[15, INK], [10, '#ff3b4e']]) { c.beginPath(); c.moveTo(0, -k * 1.25); c.lineTo(k * .95, k); c.lineTo(0, k * .5); c.lineTo(-k * .95, k); c.closePath(); c.fillStyle = f; c.fill(); if (k === 15) { c.lineWidth = 5; c.strokeStyle = '#ffffff'; c.stroke(); c.fill(); } } c.restore();
+    const far = t ? Math.round(Math.hypot(t.x - me.x, t.z - me.z)) : 0; $('#map-o').textContent = t ? (G.way ? 'Your marker' : 'Your mission') + `: ${far} m away` : 'Nowhere to be. Lucky you.'; $('#map-in').disabled = Z >= 8; $('#map-out').disabled = Z <= 1; $('#map-n').textContent = 'Map no. ' + W.seed; $('#map-x').disabled = !G.way;
+  },
+};

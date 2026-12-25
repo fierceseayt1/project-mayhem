@@ -1,0 +1,400 @@
+// The long delivery: thirty-nine missions, three chapters, one parcel. Guns, abilities and friends all come from here.
+import * as THREE from 'three';
+import { G, V, clamp, rand, pick, dist2, forward, smooth, on, lerp } from './core.js';
+import { phys } from './physics.js';
+import { fx } from './fx.js';
+import { sfx } from './audio.js';
+import { combat } from './combat.js';
+import { camrig } from './camera.js';
+import { save } from './save.js';
+import { W, ZONES, at } from './layout.js';
+import { mesh, makeIntern, makeNpc, makeBailiff, gnomeShape } from './characters.js';
+import { makeKevin, rideKevin } from './kevin.js';
+import { WEAPONS } from './weapons.js';
+import { ABILITIES } from './abilities.js';
+import { scene, rel, unlock, flash, fireworks } from './scenes.js';
+import { BEATS, bring, place, placeName } from './beats.js';
+import { L } from './looks.js';
+import { PALS, pals } from './pals.js';
+import { office } from './office.js';
+import { LEVELS, MAXLV } from './quests.js';
+const m = (ch, name, hard, ...steps) => ({ ch, name, hard, steps });
+const call = (...say) => ({ k: 'call', say }), go = (to, road, text) => ({ k: 'go', to, road, text }), give = (kind, id, line) => ({ k: 'give', kind, id, line });
+const fight = (at, title, waves, o = {}) => ({ k: 'fight', at, title, waves, ...o }), act = f => ({ k: 'scene', f });
+const c = 'clerk', h = 'heron', b = 'bailiff', i = 'intern', a = 'auditor';
+const CH = ['', 'Three Stamps', 'Wrong Address', 'Head Office'];
+const here = () => G.player.pos.clone(), num = n => MISSIONS.findIndex(q => q.name === n);
+function prize(coins, buns, why, done) { const P = G.player; G.save.coins += coins; G.save.bag.bun += buns; G.ui.dirty = true; sfx('win'); fx.confetti(P.pos.clone().setY(P.pos.y + 2), 60, 10); fx.ring(P.pos, 5, '#ffc93c', .5, 2); G.ui.stamp('THANK YOU', `${why}. +${coins} bolts, +${buns} sandwich${buns > 1 ? 'es' : ''}`); G.after(2.2, done); }
+// somewhere flat and dry, a short walk away
+const nearby = d => { const P = G.player.pos; for (let n = 0; n < 60; n++) { const a = G.player.camYaw + rand(-1, 1) * (1 + n * .05), x = P.x + Math.sin(a) * d, z = P.z + Math.cos(a) * d; if (!phys.out(x, z, 4) && phys.H(x, z) > phys.water + .2 && Math.abs(phys.H(x, z) - P.y) < 8 && !phys.push(V(x, phys.H(x, z), z), .8, 2)) return V(x, phys.H(x, z), z); } return V(P.x + 12, P.y, P.z); };
+const chair = () => { const r = makeIntern(); return r; };
+export const MISSIONS = [
+  // ------------------------------------------------------------ CHAPTER 1
+  m(1, 'First Day', 0,
+    call(['marge', 'Morning! Marge here, dispatch. One package, one signature. Even you can do that.'], ['marge', 'Take it to the Town Hall. It is the big building with the angry face.'], ['marge', 'People there do not like packages. Or people. Good luck!']),
+    go('town', [{ say: ['marge', 'You are doing great. I am looking at a dot on a map, but it is a great dot.'] }, { gang: [c, c], name: 'STAFF ONLY', sub: 'Two office workers block the road' }]),
+    fight('town', ['WELCOME PARTY', 'The office workers do not want your package'], [[c, c], [c, c, c]], { say: ['marge', 'They are hitting you? With briefcases? Hit them back!'] }),
+    { k: 'use', p: () => G.quests.hallDoor, label: 'Knock on the Town Hall', text: 'Knock on the Town Hall door', f: done => { G.quests.said = () => G.after(1.5, done); G.save.stage = 0; G.quests.knock(); } },
+    call(['hall', 'REFUSED. Packages need THREE STAMPS. Come back never.'], ['marge', 'Did you just pull his doorbell off the wall? Keep it. It looks dangerous.']),
+    give('gun', 'doorbell'),
+    fight(here, ['RING RING', 'Try the new gun. Up close'], [[c, c, i], [c, c, c, i]])),
+  m(1, 'Take a Number', .4,
+    call(['marge', 'Stamp one is at Stinky Lake. There is a queue. There is always a queue.'], ['marge', 'Hold your place until they call your number. Everyone will try to push in.']),
+    go('lake', [{ gang: [i, i, i], name: 'QUEUE JUMPERS', sub: 'Interns on wheels. They were here first' }]),
+    { k: 'kiosk', id: 'lake' },
+    call(['marge', 'One stamp! They also gave you a cup of tea? Drink it in a fight. Trust me.']),
+    give('ability', 'tea'),
+    { k: 'storm', at: here, look: L.fish, time: 26, title: ['FISH WEATHER', 'It rains a lot at Stinky Lake. It rains FISH'], say: ['marge', 'Drink the tea! Drink the TEA! Time goes slower and the fish miss you!'], text: 'Do not get hit by a fish!' }),
+  m(1, 'Runaway Typewriter', .7,
+    call(['marge', 'Bad news. Terry from Accounts just stole the office typewriter.'], ['marge', 'He is getting away on an office chair. Go get him before he types something!']),
+    { k: 'chase', at: 'stop:1', name: 'Terry from Accounts', make: chair, hp: 380, say: ['unk', 'You will never catch me! This chair has THREE wheels! Wait...'], taunt: ['Have a parcel!', 'I went to chair school!', 'Is that all you have got?'], bye: ['unk', 'My chair! My beautiful chair!'] },
+    give('gun', 'typewriter'),
+    fight(here, ["TERRY'S FRIENDS", 'Accounts does not forget'], [[c, i, c], [c, h, i, c]])),
+  m(1, 'Moving Day', .9,
+    call(['gil', 'Hello, Gil here. I am moving house. The office does not like it when people move.'], ['gil', 'It is one sofa and me, on one cart. Can you ride next to us? It will be boring. I promise.']),
+    { k: 'escort', at: 'stop:3', who: 'gil', look: L.sofa, name: "Gil's sofa", dist: 260, hp: 460, crew: [c, i, c], title: ['MOVING DAY', 'One sofa. One long road'], say: ['gil', 'Lovely day for it! Nothing ever happens on this road!'], mid: ['gil', 'I may have forgotten to pay for this sofa.'], twist: ['REPO MEN', 'They want the sofa back'], text: 'Stay with the sofa' },
+    fight(here, ['LAST PAYMENT', 'The sofa shop is very angry'], [[c, c, i, i], [b, c, h]]),
+    act(done => prize(45, 2, 'Gil says thank you', done))),
+  m(1, 'Rex Rapid', 1,
+    call(['rex', 'Hey, dusty. Rex Rapid. FASTEST courier in the world. Heard you got a stamp. Cute.'], ['rex', 'Race me. If you win, I give you my lucky pump. You will not win.']),
+    { k: 'race', at: 'stop:2', who: 'rex', name: 'Rex', wheel: '#ffe14d', title: ['REX RAPID', 'Fastest courier in the world, says Rex'], say: ['rex', 'Try to keep up. Actually, do not. I like being alone out front.'], win: 'Told you. Fastest. In. The. World.', bye: ['rex', 'You cheated! The wind was... the sun was... I had a STONE in my shoe!'] },
+    give('gun', 'pump'),
+    fight(here, ['SORE LOSERS', "Rex's fan club did not enjoy that. Pump them up"], [[c, c, i], [i, h, c, i], [c, i, c, h, i]])),
+  m(1, 'The Head Guard', 1.3,
+    call(['marge', 'Stamp two. Jungle Office. The stamp belongs to the Head Guard.'], ['marge', 'He has alarms all over the place. Break those first, or everyone wakes up.']),
+    go('annex', [{ gang: [c, h, c], name: 'CHECKPOINT', sub: 'Papers, please. No? Fists, then' }]),
+    { k: 'smash', at: 'annex', look: L.siren, n: 3, hp: 190, r: .7, h: 2.2, crew: [c, i], gap: 10, title: ['BREAK THE SIRENS', 'They call for more staff'], text: 'Smash the sirens' },
+    { k: 'kiosk', id: 'annex' },
+    call(['marge', 'You beat HIM? People write songs about him! Boring ones, but still.'], ['marge', 'He was hiding a grand piano up there. Do not ask how I know what happens next.']),
+    give('ability', 'piano'),
+    fight(here, ['THE NIGHT TEAM', 'They heard piano music'], [[c, h, c, c], [i, i, c, h, c], [b, c, c, i]])),
+  m(1, 'Red Tape', 1.6,
+    call(['marge', 'The scrapyard is making red tape. Miles of it. That is why nothing ever gets done!'], ['marge', 'Break the machines. Say hello to Tina. Then run from Tina.']),
+    go('scrap', [{ event: 'soap', say: ['marge', 'Somebody is washing the road. ALL of the road.'] }]),
+    { k: 'smash', at: 'scrap', look: L.tapeMachine, n: 4, hp: 230, r: 1, h: 2.4, crew: [i, c, h], gap: 11, title: ['THE TAPE FACTORY', 'Four machines. All of them are angry'], text: 'Break the tape machines' },
+    { k: 'mini', at: 'scrap', type: b, name: 'Tape Tina', sub: 'She runs the red tape', hp: 1.35, crew: [i, c], say: ['unk', 'You broke my babies. Now I will wrap you up and POST you.'], bye: ['unk', 'I need... a new form...'] },
+    give('gun', 'tape'),
+    fight(here, ['STICKY SITUATION', 'Tape two of them together. Go on'], [[c, c, i, i], [c, h, c, i, c]])),
+  m(1, 'Air Mail', 1.75,
+    call(['marge', 'Head of Post says parcels should FLY now. Nobody asked the parcels.'], ['marge', 'They are dropping bombs on the Leaf Office. Can you make them un-fly?']),
+    go('autumn', [{ gang: [i, i, i, i], name: 'GROUND CREW', sub: 'They wave at the parcels. They also bite' }]),
+    { k: 'air', at: 'autumn', n: 5, hp: 110, crew: [i, c], title: ['AIR MAIL', 'First class. Very angry'], say: ['marge', 'I count five of them. Oh. They are counting YOU.'], text: 'Shoot the flying parcels' },
+    call(['marge', 'One parcel did not blow up. It has an address on it. It is a REAL one! Somebody is waiting for it!'], ['marge', 'It is a long way. Put it on your head and do not fall over.']),
+    { k: 'haul', to: 'far:ember', look: L.crate, who: 'gil', pay: 40, title: ['THE LAST PARCEL', 'All the way to the Burning Deadline'], text: 'Take the parcel to the Burning Deadline', crew: [i, i, c], mid: [[.25, ['marge', 'You are a dot with a box on its head. It suits you.']], [.75, ['marge', 'Nearly there. Can you smell smoke? That is normal. Everything there is on fire.']]], blocks: [{ at: .5, type: h, name: 'The Pilot', sub: 'Nothing gets past him, unless it can fly', hp: 2.6, scale: 1.6, trick: 'line', crew: [i, i], say: ['unk', 'That is MY parcel! It was going to be the best pilot of them all! Give it BACK!'], bye: ['unk', 'Mayday... mayday...'] }], bye: ['gil', 'My new kettle! It came with propellers? That is a nice extra.'] },
+    act(done => prize(55, 1, 'He dropped his lunch money', done))),
+  m(1, 'Kevin', 1.9,
+    call(['kevin', 'Baaaaaaa. Baa? *eats the phone*'], ['marge', 'That is Kevin. He is a sheep. He has worked at the office for ELEVEN YEARS and nobody noticed.'], ['marge', 'I think he wants to quit. Or he sat on the phone. He is at the Leaf Office. Go and get him!']),
+    go('autumn', [{ gang: [i, i, c], name: 'LOST INTERNS', sub: 'They lost their sheep' }, { say: ['kevin', 'BAA! BAAAA! *licks the camera*'] }]),
+    { k: 'guard', at: 'autumn', who: 'kevin', look: L.desk, name: "Kevin's desk", time: 62, hp: 460, r: 1.3, h: 1.6, crew: [c, i, h, c], title: ['ELEVEN YEARS', 'Kevin is eating his contract. Protect the desk'], say: ['marge', 'If he eats the whole contract, he is FREE! It is forty pages. He chews very slowly.'], mid: ['marge', 'Half way! Wait. He is eating the desk now. No, Kevin! The PAPER, Kevin!'], text: 'Protect Kevin while he eats' },
+    call(['kevin', 'BAAAAAAAAAAAA!'], ['marge', 'He did it! He quit! He is a free sheep! He has no idea.'], ['marge', 'He likes you. Take him with you. He ate nine staplers and he can spit them really far.']),
+    give('pal', 'kevin'),
+    fight(here, ['EXIT INTERVIEW', 'They want him back at his desk'], [[c, c, h, i], [b, i, c, c], [a, i, c, h, i]], { say: ['kevin', 'BAAA! *spits a stapler at a manager*'] })),
+  m(1, 'The Grandfather Clock', 2.05,
+    call(['bess', 'My grandfather had a clock. My grandfather WAS a clock, people said. He was always on time.'], ['bess', 'It has to go to my sister. She lives on the other side of the world. Well. The map.'], ['marge', 'It is taller than you, it is made of glass, and it goes on your HEAD? Sure. Why not.']),
+    { k: 'haul', to: 'far:autumn', look: L.clock, who: 'gil', pay: 45, title: ['THE GRANDFATHER CLOCK', 'Part 1. Do not fall over'], text: 'Take the clock to the repair man', crew: [i, c, c], mid: [[.2, ['bess', 'It goes tick when you ride and tock when you fall. Please do not make it tock.']], [.8, ['bess', 'Gil just has to wind it up. Then it is only the OTHER half of the world.']]], blocks: [{ at: .5, type: b, name: 'Late Larry', sub: 'He has never been on time. He blames clocks', hp: 1.5, scale: 1.6, trick: 'ring', crew: [i, c], say: ['unk', 'Eleven years late for work, and it is all THEIR fault! No more clocks! NO MORE CLOCKS!'], bye: ['unk', 'What... time... is it?'] }], bye: ['gil', 'Lovely clock. I turned the big key. Now it is angry. Take it away, please.'] },
+    fight(here, ['TOO LOUD', 'The clock woke everybody up'], [[c, i, c], [h, c, i, i]]),
+    { k: 'haul', to: 'far:candy', look: L.clock, who: 'bess', pay: 70, title: ['THE GRANDFATHER CLOCK', 'Part 2. The long part'], text: "Take the clock to Bess's sister", crew: [i, c, h], mid: [[.15, ['marge', 'I can hear it ticking from here. Kevin is trying to fight it.']], [.55, ['marge', 'Halfway! I made a sandwich to celebrate. I ate it. It was very good.']]], blocks: [{ at: .33, type: a, name: 'Miss Snooze', sub: 'Five more minutes', hp: 3, scale: 1.6, trick: 'rain', crew: [i, c], say: ['unk', 'I was ASLEEP. Do you know how long it took me to fall asleep? Now you go to sleep.'], bye: ['unk', 'Zzzzzz...'] }, { at: .7, type: h, name: 'The Cuckoo', sub: 'There is only room for one clock in this town', hp: 3.4, scale: 1.75, trick: 'line', crew: [i, h], say: ['unk', 'CUCKOO! That clock takes my JOB! I shout the time here! CUCKOO!'], bye: ['unk', 'Cuck...'] }], bye: ['bess', 'Is it here? Is it ticking? Oh, thank you. My sister says it is eight minutes slow.'] },
+    act(done => prize(80, 2, "Bess's sister is crying. Happy crying", done))),
+  m(1, 'Donut Day', 2.2,
+    call(['marge', 'The Break Room made the biggest donut in the world. For a prize.'], ['marge', 'They put it on a hill. Kevin is up there too. Kevin, do NOT push it. Kevin. KEVIN.']),
+    { k: 'flee', at: 'candy', look: L.donut, title: ['THE BIG DONUT', 'It is loose. It is hungry. Donuts are not supposed to be hungry'], say: ['marge', 'IT IS ROLLING! HE PUSHED IT! GO GO GO!'], bye: ['kevin', 'Baa. *has sugar on his whole face*'] },
+    { k: 'mini', at: here, type: h, name: 'Brass Barry', sub: 'The loudest man in the band', hp: 3.4, scale: 1.7, crew: [i, c, i], say: ['unk', 'That donut was MY SOLO! Prepare for a very loud goodbye!'], bye: ['unk', 'Toot... toot...'] },
+    give('gun', 'trombone'),
+    fight(here, ['ENCORE', 'The rest of the band would like a word'], [[i, c, i, c], [h, c, c, i, i], [c, c, b, h, i]], { event: 'dance' })),
+  m(1, 'Piano Weather', 2.35,
+    call(['marge', 'You know that piano trick you do? Someone else is doing it. To everybody. All at once.'], ['kevin', 'Baa? *a piano lands next to him* Baa.']),
+    { k: 'storm', at: 'stop:2', look: L.piano, time: 38, title: ['PIANO WEATHER', 'Cloudy, with a chance of Mozart'], say: ['marge', 'LOOK UP! No, look DOWN! No, look where the CIRCLES are!'], text: 'Dodge the pianos!' },
+    { k: 'escort', at: here, who: 'bess', look: L.piano, name: 'The last good piano', dist: 270, hp: 480, crew: [c, i, h, i], title: ['THE LAST GOOD PIANO', 'It has never fallen on anybody'], say: ['bess', 'This one is for the school! It is a NICE piano! It only plays, it does not fall!'], mid: ['bess', 'They are coming out of the bushes! And your sheep is EATING the bushes!'], twist: ['PIANO THIEVES', 'They want the full set'], text: 'Stay with the piano' },
+    { k: 'mini', at: here, type: h, name: 'Maestro Smash', sub: 'He throws the pianos', hp: 3.8, scale: 1.75, crew: [c, i], say: ['unk', 'Music should be FELT! From ABOVE!'], bye: ['unk', 'My finest... work...'] },
+    act(done => prize(60, 2, 'Marge found some money inside a piano', done))),
+  m(1, 'Fog and Forms', 2.5,
+    call(['marge', 'Last stamp. The Dark Forest. It is full of forms that ran away.'], ['marge', 'Kevin ate some of them. The rest have never forgotten it.']),
+    go('gloam', [{ gang: [a, c, c], name: 'LIGHTS OUT', sub: 'An auditor. Do not stand where it wants you to stand' }]),
+    fight('gloam', ['MIDNIGHT MEETING', 'Nobody told them it was over'], [[c, a, c], [i, a, h, i]], { event: 'hats' }),
+    { k: 'kiosk', id: 'gloam' },
+    call(['marge', 'That is three! Three stamps! Kevin made you a present. He sat on a picture of you. It is you, but flat.']),
+    give('ability', 'double'),
+    fight(here, ['LAST TRAIN HOME', 'Send the flat you in first'], [[a, c, i, c], [h, h, c, i], [a, b, c, i, c]])),
+  m(1, 'The Long Complaint', 2.8,
+    call(['marge', 'If you complain about the Town Hall, do it properly. Get the Long Complaint.'], ['marge', 'It is a very old, very long gun. It is on Signature Heights. People guard it with rocks.']),
+    { k: 'flee', at: 'quarry', look: L.boulder, title: ['ROCK MANAGER', 'He is a real rock. He also has a real job'], say: ['kevin', 'Baa? *licks the rock* BAAAA! *the rock did not like that*'], bye: ['marge', 'He seemed nice. For a rock.'] },
+    fight(here, ['LOW GRAVITY TUESDAY', 'It is not even Tuesday'], [[h, h, c], [b, h, c], [h, i, i, h]], { event: 'moon' }),
+    give('gun', 'complaint'),
+    call(['marge', 'Now you have the gun, and here is the LETTER that goes with it. Forty pages. All of them angry.'], ['marge', 'It had forty-one. Kevin was hungry.']),
+    { k: 'haul', to: 'stop:5', look: L.letter, y: 1.8, who: 'gil', pay: 40, title: ['FORTY ANGRY PAGES', 'Somebody has to read them'], text: 'Take the complaint to the post office', crew: [c, i, h], blocks: [{ at: .55, type: a, name: 'Reply Guy', sub: 'He has an answer for everything', hp: 2.7, scale: 1.6, trick: 'rain', crew: [c, i], say: ['unk', 'WELL, ACTUALLY. Have you read page nine? I have. It is WRONG. Let me explain. For six hours.'], bye: ['unk', 'Actually... I am... fine...'] }], bye: ['gil', 'I read all of it. I cried twice. I will pass it on.'] }),
+  m(1, 'The Stamp Collector', 2.95,
+    call(['unk', 'You have three stamps. I have nine thousand. I want nine thousand and THREE.'], ['marge', 'Oh no. The Stamp Collector. He never lets a stamp go. Hold on to your bag!']),
+    { k: 'storm', at: 'stop:1', look: L.stamp, time: 36, crew: [i], title: ['STAMPED', 'He is throwing the heavy ones'], say: ['kevin', 'Baa. *has DENIED stamped on his bottom*'], text: 'Dodge the stamps!' },
+    call(['marge', 'He dropped his album! These are stolen stamps. People loved these stamps. Take them home.']),
+    { k: 'round', at: here, look: L.postbox, pay: 35, stamp: 'STAMPS RETURNED', title: ['STOLEN STAMPS', 'Four people want them back'], text: 'Bring the stamps back', ev: [{ say: ['unk', 'My little fish stamp! I thought I would never lick you again! Here, take some money.'], coins: 20 }, { title: ['NOT TODAY', 'His friends were waiting at this one'], gang: [c, i, h], say: ['marge', 'It is a trap! A trap with STAMPS!'] }, { say: ['unk', 'Oh. It is you. I ordered a pizza. I will take the stamp. Here is half a sandwich.'], food: 2 }, { title: ['STICKY SITUATION', 'He put something in the box'], bombs: 1, say: ['marge', 'Post boxes should not TICK! Get away from it!'] }] },
+    { k: 'mini', at: here, type: h, name: 'The Stamp Collector', sub: 'He licks every single one', hp: 4.4, scale: 1.85, crew: [c, i, h], say: ['unk', 'Give me your stamps, courier. I have a page ready. It has your NAME on it.'], bye: ['unk', 'My page... is still... empty...'] },
+    act(done => prize(70, 2, 'You keep your three stamps', done))),
+  m(1, 'Egg Timer', 3.1,
+    call(['bess', 'Bess here, from the farm. A bad man swapped my egg for a BOMB egg!'], ['bess', 'Bring it back to the farm and I can stop it. Do not drop it. Do NOT drop it.']),
+    { k: 'rush', to: 'farm', title: ['BOMB EGG', 'Every fall costs you 4 seconds'], say: ['bess', 'It is ticking! Eggs should not tick! And do not let the sheep LICK it!'], crew: [i, c, h], text: 'Take the egg to the farm' },
+    call(['bess', 'You did it! But the noise scared my girls. They ran everywhere. Can you bring them in?'], ['bess', 'Do not shoot. Do not shout. Just ride behind them, and they will go home.']),
+    { k: 'herd', at: 'farm', n: 6, title: ['BRING THEM HOME', 'Ride behind a hen and she runs the other way'], text: 'Push the hens into the pen', bye: ['bess', 'One, two, three, four, five, six! Wait. The bushes are moving. The OFFICE is here!'] },
+    { k: 'guard', at: 'farm', who: 'bess', look: L.coop, name: 'The hen house', time: 58, hp: 520, r: 1.5, h: 2.4, crew: [i, c, h, i], title: ['PROTECT THE HENS', 'They came for the eggs'], say: ['bess', 'The office wants to turn my hens into NUGGETS! Stop them!'], mid: ['bess', 'The hens are getting angry. That is good. That is very good.'], text: 'Protect the hen house' },
+    call(['bess', 'My hens like you. They want to help. Do not ask what they do. Just stand back.']),
+    give('gun', 'hen'), give('ability', 'hens'),
+    fight(here, ['CHICKEN DINNER', 'They came hungry. The hens are angry'], [[i, i, c, c], [h, c, i, i, b], [a, i, i, c, h, c]])),
+  m(1, 'Town Hall', 3.4,
+    call(['marge', 'Three stamps. This is it. Go and knock.'], ['kevin', 'BAA! *runs into the wrong building*']),
+    go('hall', [{ gang: [b, c, c, h], name: 'THE LAST LINE', sub: 'They really do not want you to knock' }], 'Go back to the Town Hall'),
+    { k: 'hall' }, call(['hall', 'Okay. OKAY. I will sign. You win. My mouth is open, by the way. There is something stuck in it.']),
+    { k: 'mouth' }),
+  // ------------------------------------------------------------ CHAPTER 2
+  m(2, 'Wrong Address', 3.5,
+    call(['marge', 'Delivered! Three stamps, one signature. We are finally... wait. The phone. One second.'], ['boss', 'This is Head Office. Where. Is. My. PACKAGE?'], ['marge', 'The Town Hall is only the FRONT DESK. We went to the wrong building!'], ['hall', 'I was going to say something. But you were kicking me.']),
+    go('quarry', [{ gang: [c, a, i, i], name: 'THE COLLECTORS', sub: 'Head Office wants its package. And your legs' }], 'Go to Signature Heights'),
+    act(done => towerRise(done)),
+    fight('quarry', ['COLLECTION TEAM', 'They collect packages. And couriers'], [[c, h, i], [b, c, a], [i, i, h, c, a]]),
+    call(['marge', 'The door has three locks. Three keys. The Big Boss gave them to his three best friends.'], ['marge', 'A bank, a laundry and a chicken. I am not joking. I wish I was joking.'], ['marge', 'You will need something better than a stapler. I put something in the post for you.']),
+    give('gun', 'mail'),
+    call(['marge', 'Before the big stuff: this week\'s post is still here. Three letters. We are STILL a post company.']),
+    { k: 'round', at: here, look: L.postbox, pay: 40, title: ['POST ROUND', 'Three letters. How hard can it be?'], text: 'Deliver the post', ev: [{ title: ['HEAD OFFICE KNOWS', 'They are watching the post boxes'], gang: [c, a, i], say: ['boss', 'Every post box in this country is MINE, little courier.'] }, { say: ['unk', 'A letter? For ME? Nobody ever writes to me! Wait. It is from me. I forgot I sent it.'], coins: 25 }, { event: 'hens', say: ['marge', 'The last box was full of chickens! Who POSTS chickens? Kevin, was it YOU?'] }] }),
+  m(2, 'Something Fishy', 3.65,
+    call(['marge', 'The guard at the Frozen Bank only opens for fish. Big fish. Do not ask me, I only work here.'], ['bess', 'I have one! He is called Colin. He is heavy, so he goes on the cart. Be nice to Colin.']),
+    { k: 'escort', at: 'lake', who: 'bess', look: L.fish, name: 'Colin the fish', dist: 300, hp: 520, crew: [c, i, h, a], title: ['COLIN', 'He is a very good fish'], say: ['bess', 'Slowly now! Colin gets sick on corners!'], mid: ['bess', 'Colin and your sheep have been staring at each other for ten minutes. Nobody is winning.'], twist: ['CAT PEOPLE', 'They are not cats. They are just hungry'], text: 'Stay with Colin' },
+    fight(here, ['FISH FRIDAY', 'Everyone wants a bite'], [[i, i, c, h], [a, c, i, b], [i, c, h, a, i, c]]),
+    { k: 'haul', to: 'tundra:0', look: b => { b.push(0, -.2, 0, 0, 0, 0, .62); L.fish(b); b.pop(); }, who: 'bess', pay: 55, title: ['COLIN GOES NORTH', 'He has never seen snow'], text: 'Bring Colin to the bank', crew: [i, c, h], mid: [[.2, ['bess', 'Put him on your head! He likes to see where he is going.']], [.7, ['marge', 'Did Colin just WINK at Kevin?']]], blocks: [{ at: .45, type: h, name: 'Captain Cat', sub: 'He is not a cat. He is just very hungry', hp: 3.2, scale: 1.75, trick: 'ring', crew: [i, i, c], say: ['unk', 'Meow. I mean, hello. That is a very nice hat you have. Can I eat it?'], bye: ['unk', 'Me... ow...'] }], bye: ['marge', 'The guard hugged Colin. Colin hugged the guard. How? He has no arms!'] },
+    act(done => prize(70, 2, 'The guard loves Colin', done))),
+  m(2, 'Cold Cash', 3.8,
+    call(['marge', 'The first key is in the Frozen Bank. Be careful, the cash machines there throw people.'], ['kevin', 'Baa. *tries to pay with a leaf*']),
+    go('tundra:0', [{ gang: [a, a, c], name: 'LATE FEE', sub: 'Two auditors would like a word' }]),
+    call(['unk', 'You want to open an account? Then bring me my nine thousand pennies. They are in the OTHER bank.'], ['marge', 'She wants them in one bag. On your head. I checked. That is really the rule.']),
+    { k: 'haul', to: 'far:swamp', look: L.pennies, who: 'gil', pay: 60, title: ['NINE THOUSAND PENNIES', 'You count them. Nobody else will'], text: 'Take the pennies to the other bank', crew: [c, a, i], mid: [[.3, ['marge', 'I counted again. It is eight thousand, nine hundred and NINETY-NINE. Kevin, open your mouth.']]], blocks: [{ at: .55, type: a, name: 'Interest Ingrid', sub: 'You owe her. You always owe her', hp: 3.4, scale: 1.6, trick: 'rain', crew: [c, i], say: ['unk', 'You owe nine bolts. Plus interest. That is now nine THOUSAND. In pennies, please.'], bye: ['unk', 'I will send... a reminder...'] }], bye: ['gil', 'The other bank is me. In a hut. I do not know why either.'] },
+    { k: 'storm', at: here, look: L.atm, time: 34, title: ['CASH DROP', 'The bank is throwing the machines out'], say: ['marge', 'Why is it raining cash machines? WHO is in charge of the weather?'], text: 'Dodge the machines!' }),
+  m(2, 'Snow Day', 4,
+    call(['marge', 'The key is under the bank. The safe with the door code is up on the snow hill.'], ['marge', 'Do not make loud noises up there. Snow hates loud noises. Leave the sheep with me.']),
+    { k: 'sneak', at: 'tundra:1', look: L.safe, crew: [c, h, c, b, h], title: ['QUIET, PLEASE', 'Wear a hat. They think anyone in a hat works here'], say: ['marge', 'Hats! I dropped some hats! Put one on and act boring!'] },
+    { k: 'flee', at: here, look: L.snowball, title: ['SNOW DAY', 'Kevin found you. He is very happy'], say: ['kevin', 'BAAAAAAAAAAAAAAAAAAAA!'], bye: ['marge', 'My map shows a white ball where you were. Are you alive? Say something!'], text: 'Get out of here' },
+    fight(here, ['COLD SHOULDER', 'They were inside the snowball. They are fine. They are furious'], [[i, i, h], [c, a, b], [i, h, i, a]], { event: 'soap' })),
+  m(2, 'The Frozen Bank', 4.2,
+    call(['marge', 'The code works. Something is moving behind the door. Something... round. No, Kevin, not you.'], ['marge', 'It is a piggy bank. How bad can a piggy bank be?']),
+    { k: 'boss', id: 'pig', at: 'tundra:0', text: 'Go into the Frozen Bank' },
+    give('key', 'k1'), give('gun', 'cash'), give('ability', 'freeze'),
+    fight(here, ['BANK HOLIDAY', 'The pig had friends'], [[c, c, i, h, i], [a, a, c, i], [b, c, h, i, i, c]])),
+  m(2, 'Laundry Day', 4.4,
+    call(['gil', 'Gil here. I fix washing machines. The big one at the Dry Cleaners ate my van.'], ['gil', 'It gets stronger with every sock. And somebody is stealing ALL the socks for it!']),
+    call(['gil', 'The socks heard that the machine wants them. So they left. By themselves. Socks can do that now.']),
+    { k: 'herd', at: 'swamp', n: 7, what: 'sock', crew: [i], title: ['RUNAWAY SOCKS', 'They have legs. Well, they ARE legs'], say: ['gil', 'Do not hurt them! Ride behind them and push them into the pen!'], text: 'Push the socks into the pen', bye: ['gil', 'Seven socks! That is three pairs and one very sad sock.'] },
+    { k: 'guard', at: 'swamp', who: 'gil', look: L.line, name: 'The last clean socks', time: 66, hp: 520, r: 1.2, h: 2.6, crew: [c, a, i, h], title: ['WASHING LINE', 'Six socks. The whole world wants them'], say: ['gil', 'Hang them up here! If the machine gets those socks, we are finished!'], mid: ['gil', 'Your sheep is wearing four of my socks. He looks good. Let him have them.'], text: 'Protect the socks' },
+    { k: 'mini', at: here, type: a, name: 'Mister Lint', sub: 'He lives behind the machine', hp: 4, scale: 1.8, crew: [i, c], say: ['unk', 'You leave me in the filter. You throw me AWAY. Now I am BIG.'], bye: ['gil', 'Do not touch him! Well, you can touch him now.'] }),
+  m(2, 'Doug', 4.6,
+    call(['doug', 'Hello. Doug. I was the Head Guard. You beat me up in the jungle. No hard feelings.'], ['doug', 'They fired me. They got a NEW Doug. He is at the Burning Deadline. I want my door back.']),
+    go('ember', [{ gang: [b, i, i], name: 'NEW MANAGEMENT', sub: 'These guards never even met Doug' }, { say: ['doug', 'I had that door for twenty years. Her name is Linda.'] }]),
+    fight('ember', ['HOT DESKING', 'Everything here is on fire, also the desks'], [[c, c, a, i], [b, h, h, i]], { event: 'big' }),
+    { k: 'mini', at: 'ember', type: b, name: 'Doug 2.0', sub: 'Younger. Stronger. Not as nice', hp: 1.9, scale: 1.75, crew: [i, h, a], say: ['unk', 'I am Doug. The old Doug is old. This door is MINE now.'], bye: ['doug', 'Linda! You came back to me!'] },
+    call(['doug', 'You helped me get Linda back. Doug does not forget. Doug will stand in front of you now.']),
+    give('pal', 'doug'),
+    fight(here, ['DOUG IS BACK', 'Linda is back too'], [[c, i, c, h, i], [b, a, c, i], [b, b, h, c, i]], { say: ['doug', 'Doug will hold the door. That is a joke. Doug made a joke.'] })),
+  m(2, 'Do Not Open', 4.65,
+    call(['marge', 'We got a strange one. It is purple. It says DO NOT OPEN on every side. I think it is LOOKING at me.'], ['unk', 'Hello. I am a box. Take me far away. I will tell you where when we get there.'], ['doug', 'Doug does not like the box.']),
+    { k: 'haul', to: 'far:scrap', look: L.mystery, pay: 45, title: ['DO NOT OPEN', 'Part 1. It talks'], text: 'Take the box where it wants to go', crew: [i, c, a], mid: [[.2, ['unk', 'Left. No. My left. I do not have a left. Go straight.']], [.7, ['unk', 'You smell like a chicken. It is not bad. I am just telling you.']]], blocks: [{ at: .5, type: b, name: 'The Unboxer', sub: 'He opens things. For a living', hp: 1.9, scale: 1.75, trick: 'line', crew: [i, c], say: ['unk', 'Hi everybody! Today we are opening a TALKING BOX! Do not forget to smash the courier!'], bye: ['unk', 'Do not... forget... to subscribe...'] }], bye: ['unk', 'Here we are! Hmm. No. I do not like it here. It smells like bins. Next place!'] },
+    { k: 'storm', at: here, look: L.mystery, time: 26, title: ['ITS FAMILY', 'They came to visit. From above'], say: ['unk', 'MUM! DAD! Not in front of my new friend!'], text: 'Dodge the relatives!' },
+    { k: 'haul', to: 'far:gloam', look: L.mystery, pay: 60, title: ['DO NOT OPEN', 'Part 2. It sings now'], text: 'Take the box somewhere dark', crew: [i, h, a], mid: [[.15, ['unk', 'La la la, I am a box, la la la, do not open me, la la la.']], [.45, ['marge', 'It knows only ONE song. Now Kevin is singing too. He does not know the words.']]], blocks: [{ at: .3, type: h, name: 'Quiet Quentin', sub: 'He heard the song eleven times', hp: 3.6, scale: 1.75, trick: 'ring', crew: [i, h], say: ['unk', 'Make. It. STOP.'], bye: ['unk', 'Finally... silence...'] }, { at: .75, type: a, name: 'Curious Carla', sub: 'She just wants one little look', hp: 4, scale: 1.8, trick: 'rain', crew: [c, i], say: ['unk', 'Just a tiny peek! One second! I will not tell ANYBODY! Fine. I will take it, then.'], bye: ['unk', 'But what... is... inside?'] }], bye: ['unk', 'Yes. This is the place. It is dark, it is quiet, and nobody is here. Now you may open me.'] },
+    act(done => { G.ui.stamp('EMPTY', 'There is nothing in the box'); sfx('pop'); fx.confetti(G.player.pos.clone().setY(G.player.pos.y + 2), 60, 9); G.after(2.4, done); }),
+    call(['unk', 'I just wanted to go outside for once. It was the best day of my life. Thank you, courier.'], ['marge', 'I am not crying. YOU are crying. Kevin is crying.']),
+    act(done => prize(90, 3, 'The box left you a tip. Somehow', done))),
+  m(2, 'Breaking News', 4.7,
+    call(['unk', 'This is Channel Nine! You are on the news! They say you beat up a BANK! Any comments?'], ['marge', 'Do not talk to the news. Go and get that tape before the Big Boss sees it!']),
+    go('candy', [{ gang: [c, c, i, a], name: 'CAMERA CREW', sub: 'Smile. Then duck' }], 'Find the TV crew'),
+    call(['marge', 'Kevin walked in and ate their microphone. In all the shouting, I got the tape! Where do we put it?'], ['doug', 'Fire. Doug says fire.']),
+    { k: 'storm', at: here, look: L.tv, time: 38, crew: [i, c], title: ['BAD WEATHER REPORT', 'Heavy televisions from the east'], say: ['unk', 'And now, the weather! It is going to be TELEVISIONS!'], text: 'Dodge the televisions!' },
+    { k: 'haul', to: 'far:ember', look: L.reel, pay: 65, title: ['DESTROY THE TAPE', 'It goes in the fire. All of it'], text: 'Take the tape to the fire', crew: [i, c, a], mid: [[.25, ['marge', 'I looked at it. You look GREAT when you fall over. All nineteen times. Kevin clapped.']]], blocks: [{ at: .4, type: i, name: 'Selfie Steve', sub: 'He wants to be in the film too', hp: 6, scale: 2, trick: 'ring', crew: [i, i], say: ['unk', 'Smile! Say CHEESE! Say OUCH!'], bye: ['unk', 'Not... my good... side...'] }, { at: .8, type: h, name: 'Nick Newsman', sub: 'He makes the news. With his fists', hp: 4.6, scale: 1.9, trick: 'line', crew: [c, i, a], say: ['unk', 'Tonight at nine: courier has an ACCIDENT. We are filming it early.'], bye: ['unk', 'And now... a short... break...'] }], bye: ['doug', 'Goodbye, tape. Doug liked the part with the bank.'] },
+    act(done => prize(80, 2, 'You are famous now', done))),
+  m(2, 'Rush Hour', 4.8,
+    call(['marge', 'Three clocks just started ticking at the depot. Ticking is bad. We do not deliver clocks!'], ['marge', 'Head Office sent us BOMBS. Get them far away from me, please!']),
+    { k: 'rush', to: 'scrap', title: ['TICK', 'The first bomb goes to the scrapyard'], say: ['marge', 'Throw the first one in the scrapyard! Nobody will notice!'], crew: [i, c], text: 'Take the bomb to the scrapyard' },
+    { k: 'rush', to: 'stop:4', title: ['TOCK', 'The second bomb goes in a field'], say: ['marge', 'The second one is ticking FASTER! Can they do that?'], crew: [i, a], text: 'Get rid of the second bomb' },
+    { k: 'race', at: 'stop:1', who: 'rex', name: 'Rex', wheel: '#ff3b4e', title: ['REX RAPID IS BACK', 'He bought a better wheel'], say: ['rex', 'Rematch! New wheel. New shoes. NO stones. The last bomb is on MY back, so hurry up!'], win: 'YES! Wait, I still have the bomb. Help?', bye: ['rex', 'Okay. You are fast. Can somebody take this bomb off me now?'] },
+    fight(here, ['ROAD RAGE', 'You made a lot of noise in rush hour'], [[i, i, i, c], [b, a, h, c], [b, i, i, a, h]])),
+  m(2, 'Next Door', 4.9,
+    call(['marge', 'Easy one today. One letter. It goes to the house next door. You can see it from here.'], ['kevin', 'Baa.']),
+    { k: 'haul', to: () => nearby(75), look: L.letter, y: 1.8, who: 'gil', pay: 30, title: ['NEXT DOOR', 'It is right there'], text: 'Take the letter next door', blocks: [{ at: .35, type: i, name: 'Tiny Tim', sub: 'He is very small. He is VERY angry', hp: 5, scale: .62, trick: 'rain', crew: [i], say: ['unk', 'THIS IS MY STREET! I AM THE BIGGEST ONE HERE! STOP LAUGHING!'], bye: ['unk', 'you... got... lucky...'] }], bye: ['gil', 'A letter! It says: please turn your music down. From Marge.'] }),
+  m(2, 'The Final Rinse', 5,
+    call(['gil', 'It is time. The Dry Cleaners. Do not let it get you inside. I was inside. I am two sizes smaller.'], ['doug', 'Doug does not like laundry.']),
+    { k: 'boss', id: 'wash', at: 'dunes:0', text: 'Go to the Dry Cleaners' },
+    give('key', 'k2'), give('gun', 'sock'), give('ability', 'spin'),
+    fight(here, ['DIRTY LAUNDRY', 'Rinse and repeat'], [[i, i, c, c, h], [b, a, c, i, i], [a, h, b, i, c, i]], { event: 'soap' }),
+    { k: 'flee', at: here, look: L.snowball, title: ['SOAP BALL', 'You left the water running'], say: ['gil', 'Did you turn off the water? DID YOU TURN OFF THE WATER?'], bye: ['gil', 'I should have said that earlier.'], text: 'Get away from the foam' }),
+  m(2, 'Rotten Eggs', 5.2,
+    call(['bess', 'It is my hen. My biggest hen. Head Office gave her a key and SECRET FOOD. Now she is as big as my HOUSE.'], ['bess', 'The Break Room has the recipe. Get it, and I can cook something to slow her down.']),
+    { k: 'sneak', at: 'candy', look: L.recipe, crew: [c, i, h, b, c, a], title: ['SECRET RECIPE', 'Hat on. Head down. Look like you hate Mondays'], say: ['marge', 'Walk slowly and sigh a lot. That is how Kevin did it for eleven years.'] },
+    { k: 'rush', to: 'farm', title: ['HOT SOUP', 'It has to get there warm'], say: ['bess', 'Quick, before the soup gets cold! Cold soup makes her ANGRY!'], crew: [i, i, h], text: 'Bring the soup to Bess' },
+    fight('farm', ['SOUP THIEVES', 'It smells really good'], [[i, i, c, i], [a, h, b], [i, a, b, h, c]], { event: 'hens' }),
+    { k: 'escort', at: here, who: 'bess', look: L.pipe, name: 'The soup cannon', dist: 260, hp: 560, crew: [i, a, c, h], title: ['THE SOUP CANNON', 'It is a cannon. For soup'], say: ['bess', 'We cannot carry a bowl THAT big! So I made a cannon. Help me push!'], mid: ['bess', 'Do not press the red button! Who pressed the red button?'], twist: ['SOUP LOVERS', 'They brought spoons'], text: 'Stay with the cannon' }),
+  m(2, 'Rex Breaks Down', 5.4,
+    call(['rex', 'Hey. It is me. Rex. My wheel broke. There are a lot of them. I am not crying. YOU are crying.'], ['marge', 'I never thought I would say this. Go and save Rex.']),
+    go('autumn:1', [{ gang: [i, i, a, c], name: 'ROAD BLOCK', sub: 'They let Rex pass. You, no' }], 'Find Rex'),
+    { k: 'guard', at: 'autumn:1', who: 'rex', look: L.bike, name: "Rex's packages", time: 74, hp: 560, r: 1.4, h: 1.8, crew: [c, a, i, h, b], title: ['SAVE REX', 'He is fixing his wheel. Badly'], say: ['rex', 'You came? I would not have come. Just keep them off me while I find the round bit!'], mid: ['rex', 'I found the round bit! Now, where was the square bit?'], text: 'Protect Rex' },
+    call(['rex', 'Look. You are good. Maybe better than me. If you tell anyone I said that, I will deny it.'], ['rex', 'Let me ride with you. I want to see the Big Boss fall off his chair.']),
+    give('pal', 'rex'),
+    { k: 'chase', at: here, name: 'The Wheel Thief', make: () => makeNpc('gil'), wheel: '#ff3b4e', hp: 720, say: ['rex', 'THAT is my wheel! He has my GOOD wheel! Get him!'], taunt: ['Finders keepers!', 'It is so FAST!', 'Wheeeee!'], bye: ['rex', 'I missed you, wheel.'] }),
+  m(2, 'The Long Road', 5.5,
+    call(['marge', 'Everybody in town made something for the big fight. Food, bandages, one very large sword. It needs to get to Bess.'], ['rex', 'A slow cart. On a long road. With EVERYONE looking for us. I hate slow.']),
+    { k: 'round', at: 'town', look: L.crate, pay: 30, stamp: 'ALL PICKED UP', title: ['EVERYBODY GIVES SOMETHING', 'Pick up five presents'], text: 'Pick up the presents', ev: [{ say: ['unk', 'Twelve pies. I baked all night. Do not eat them. I COUNTED them.'], food: 2 }, { title: ['THIEVES', 'They like pies too'], gang: [i, c, i, h] }, { say: ['unk', 'It is my best sword. It is a bit big. It is a DOOR, really. It is a sharp door.'], coins: 20 }, { title: ['WRONG BOX', 'That one was not a present'], bombs: 1, say: ['rex', 'Who gives a BOMB as a present? Actually, I like them already.'] }, { say: ['unk', 'Bandages! And one plaster with a dinosaur on it. That one is for you.'], food: 1, gang: [b, i] }] },
+    { k: 'escort', at: 'stop:4', who: 'gil', look: L.boxes, name: 'The big delivery', dist: 420, hp: 760, crew: [c, i, h, a, i], title: ['THE LONG ROAD', 'Slow cart. Fast enemies'], say: ['gil', 'Everything we own is on this cart. No pressure!'], mid: ['doug', 'Doug hears them. Doug hears ALL of them.'], twist: ['EVERYONE AT ONCE', 'Here they come'], text: 'Stay with the cart' },
+    { k: 'mini', at: here, type: b, name: 'Toll Man', sub: 'Everybody pays the toll', hp: 2.5, scale: 1.9, crew: [i, a, c], say: ['unk', 'This is a toll road. The toll is EVERYTHING.'], bye: ['unk', 'Go through... have a nice... day...'] },
+    { k: 'flee', at: here, look: L.boulder, title: ['ROCK MANAGER IS BACK', 'He got a promotion'], say: ['marge', 'The rock! The rock with the FACE! He remembers who LICKED him!'], bye: ['kevin', 'Baaa. *waves at a tree*'], text: 'Something is coming down the road' },
+    act(done => prize(95, 3, 'The whole town is behind you', done))),
+  m(2, 'Mother Cluck', 5.6,
+    call(['bess', 'She is awake. She is on the hill. She is eating a TREE.'], ['bess', 'Please do not hurt her too much. She is a good girl. A good, giant, terrible girl.']),
+    { k: 'boss', id: 'hen', at: 'farm:0', text: 'Find the giant chicken' },
+    give('key', 'k3'), give('ability', 'barb'),
+    fight(here, ['ANGRY EGGS', 'Every egg had somebody in it'], [[i, i, i, i, i], [i, i, h, a, i], [b, i, i, a, i, h, i]], { event: 'moon' })),
+  // ------------------------------------------------------------ CHAPTER 3
+  m(3, 'Three Locks', 5.8,
+    call(['marge', 'Three keys! Everybody, this is it. The whole team is on the line. Say hello, team.'], ['doug', 'Hello team.'], ['hall', 'I hate Head Office too, you know. They never once let me use the good pens.']),
+    { k: 'haul', to: 'quarry', look: L.keys, pay: 60, title: ['THREE KEYS', 'Everybody can see them. Everybody WANTS them'], text: 'Take the keys to Head Office', crew: [i, a, c], mid: [[.15, ['marge', 'Do not hide them. Wear them. Let him SEE you coming.']], [.6, ['hall', 'I can see you from here. You look ridiculous. I am very proud.']]], blocks: [{ at: .4, type: b, name: 'The Locksmith', sub: 'He made the locks. He wants his keys', hp: 2, scale: 1.8, trick: 'ring', crew: [i, c, a], say: ['unk', 'Those are MY keys! I made them small so nobody could find them! And you put them on your HEAD!'], bye: ['unk', 'Click...'] }, { at: .8, type: a, name: 'Agent Grey', sub: 'You have never seen him. He is upset about that', hp: 4.4, scale: 1.8, trick: 'line', crew: [a, i, h], say: ['unk', 'The Big Boss knows you are coming. He REALLY knows. He sent me. I am very expensive.'], bye: ['unk', 'Send... my... bill...'] }], bye: ['marge', 'We are here. The door is enormous. Kevin says baa.'] },
+    { k: 'guard', at: 'quarry', look: L.lock, name: 'The locks', time: 80, hp: 700, r: 1.9, h: 2.4, crew: [b, a, i, h, c, i], title: ['THREE LOCKS', 'Old locks turn slowly. Hold the door'], say: ['marge', 'The keys are turning! Slowly! WHY SO SLOWLY?'], mid: ['doug', 'Doug holds the left side. Linda holds the right side.'], text: 'Hold the door' },
+    { k: 'mini', at: 'quarry', type: b, name: 'Head of Security', sub: 'He is mostly door', hp: 2.3, scale: 2, crew: [a, i, h], say: ['unk', 'Nobody goes up. Nobody EVER goes up. The lift music is only for the boss.'], bye: ['unk', 'Please... wipe... your wheel...'] },
+    act(done => { G.ui.stamp('OPEN', 'Head Office, ground floor'); sfx('boom'); fx.shake(.8); G.after(1.6, done); })),
+  m(3, 'Ground Floor', 6,
+    { k: 'floor', n: 0 }, call(['marge', 'You are in. It smells like carpet and sadness. Kevin is eating the carpet.'], ['boss', 'Who let you IN? Reception! Do something! Offer them a leaflet! A SHARP one!']),
+    fight('tower', ['RECEPTION', 'Do you have an appointment?'], [[c, c, h, c], [i, a, c, i], [b, h, c, a]], { event: 'hats' }),
+    { k: 'storm', at: 'tower', look: L.desk, time: 34, title: ['THE CEILING', 'They are moving desks upstairs. Badly'], say: ['doug', 'Doug says look up.'], text: 'Dodge the desks!' },
+    { k: 'floor', n: 1 }, call(['boss', 'That is MY money floor. Do not touch my money. Do not even look at it.']),
+    fight('tower', ['PAY DAY', 'They get paid to hit you'], [[a, c, i, h], [b, a, i, c, c]], { event: 'pay' }),
+    { k: 'mini', at: 'tower', type: a, name: 'The Accountant', sub: 'He counted you. You are one', hp: 4.2, scale: 1.8, crew: [a, c, i], say: ['unk', 'One courier. Minus one courier. Is zero couriers.'], bye: ['unk', 'That does... not... add up...'] }),
+  m(3, 'The Quiet Floor', 6.2,
+    { k: 'floor', n: 2 }, call(['marge', 'Shhh. This is the Quiet Floor. If they hear you, they ALL hear you.'], ['kevin', '...baa.']),
+    { k: 'sneak', at: 'tower', look: L.safe, crew: [c, b, h, c, a, h], title: ['SHHH', 'The lift key is in the safe'], say: ['doug', 'DOUG WILL BE VERY QUIET.'] },
+    fight('tower', ['LATE FOR SILENCE', 'Somebody clapped'], [[h, h, c, a], [b, a, h, i], [b, h, h, a, c]], { event: 'moon' }),
+    { k: 'mini', at: 'tower', type: h, name: 'The Librarian', sub: 'SHHHHHHHHHHHHH', hp: 5.8, scale: 1.95, crew: [h, a], say: ['unk', 'You talked. In MY library. Your book is forty years late.'], bye: ['unk', 'shhh... shhhhh...'] },
+    call(['boss', 'You are still here? I am sending you to the PARTY floor. Nobody leaves the party floor.'])),
+  m(3, 'Office Party', 6.4,
+    { k: 'floor', n: 3 }, call(['rex', 'Now THIS is a floor. Is that cake? Protect the cake!'], ['marge', 'Do not eat the cake. It is somebody\'s birthday. It says... it is too small to read.']),
+    { k: 'guard', at: 'tower', look: L.cake, name: 'The birthday cake', time: 70, hp: 620, r: 1.4, h: 3, crew: [i, c, h, a, i], title: ['OFFICE PARTY', 'Everyone wants cake. Nobody gets cake'], say: ['marge', 'If the cake falls, the party never ends. That is the RULE there. And keep it away from Kevin!'], mid: ['rex', 'This is my SONG!'], text: 'Protect the cake' },
+    fight('tower', ['DANCE FLOOR', 'Nobody stops until the music stops'], [[i, c, h, i, c], [a, b, i, c, i], [b, h, a, i, c, i]], { event: 'dance' }),
+    { k: 'mini', at: 'tower', type: h, name: 'DJ Notary', sub: 'He signs records', hp: 5.4, scale: 2, crew: [i, i, c, a], say: ['unk', 'You stopped my party. Now I drop the beat. On YOU.'], bye: ['unk', 'Last song... everybody go home...'] }),
+  m(3, 'Boiler Room', 6.6,
+    { k: 'floor', n: 4 }, call(['marge', 'The Big Boss runs his chair on steam. Break the boilers and the chair gets weak!'], ['hall', 'Hit the third pipe. No. The other third pipe.']),
+    { k: 'smash', at: 'tower', look: L.boiler, n: 5, hp: 420, r: 1.15, h: 2.8, crew: [i, b, a, c], gap: 14, title: ['BOILER ROOM', 'Five boilers. No windows. Good luck'], text: 'Break the boilers', last: 'The chair is weak!' },
+    { k: 'storm', at: 'tower', look: L.boiler, time: 38, crew: [i], title: ['STEAM', 'Boilers go up. Boilers come down'], say: ['hall', 'I told you. The OTHER third pipe.'], text: 'Dodge the boilers!' },
+    fight('tower', ['OVERHEATED', 'Everyone still in the building'], [[i, i, c, h], [b, a, a, i], [b, b, h, a, c]], { event: 'big' }),
+    call(['boss', 'Fine. FINE. Come up. Top floor. Bring the package. And wear a helmet.'])),
+  m(3, 'The Big Boss', 7,
+    { k: 'floor', n: 5 }, call(['marge', 'Eleven years Kevin worked for him. He ate his hat once. Nobody said a word.'], ['doug', 'Doug and Linda are right behind you.'], ['marge', 'One package. One signature. Go and finish it.']),
+    { k: 'boss', id: 'boss', at: 'tower', r: 40 },
+    call(['hall', 'You did it. Here. The good pen. I stole it from his desk.']), give('gun', 'pen'),
+    act(done => ending(done))),
+];
+// ------------------------------------------------------------ people with their own problems
+export const SIDES = {
+  barb: { who: 'bess', name: 'The Best Hen', at: ['farm', -33, 66], from: 2, hard: 1.2, r: 'Barbara the chicken joins you', steps: [
+    call(['bess', 'This is Barbara. She is my best hen. She is sick, and the doctor is very far away.'], ['bess', 'She likes speed. She hates corners. Go!']),
+    { k: 'rush', to: 'stop:3', title: ['HEN AMBULANCE', 'Get Barbara to the doctor'], say: ['bess', 'If she makes a noise like a kettle, go FASTER!'], crew: [i, c], text: 'Take Barbara to the doctor' },
+    fight(here, ['THE NUGGET MEN', 'They followed the smell of hen'], [[i, c, i], [h, c, i, i]], { say: ['bess', 'They want to EAT her! Over my dead body! I mean yours!'] }),
+    { k: 'mini', at: here, type: h, name: 'Colonel Nugget', sub: 'He has a secret recipe', hp: 2.6, scale: 1.6, crew: [i, i], say: ['unk', 'Eleven herbs. Eleven spices. ONE hen.'], bye: ['bess', 'Barbara did that? Well. She is feeling better.'] },
+    give('pal', 'barb')] },
+  gary: { who: 'gary', name: 'Gnome War', at: ['village', -15.5, 13], from: 4, hard: 1.8, r: 'Gary the gnome joins you', steps: [
+    call(['gary', 'Oi. Big person. Down here. I am Gary. We are at WAR.'], ['gary', 'The office wants to turn our King into a car park. Come to the Leaf Office. Bring anger.']),
+    go('autumn', [{ gang: [i, i], name: 'LAWN MOWERS', sub: 'They mow. They mow EVERYTHING' }]),
+    { k: 'guard', at: 'autumn', look: L.gnomeKing, name: 'The Gnome King', time: 64, hp: 560, r: 1.4, h: 3.6, crew: [i, c, i, b], title: ['LONG LIVE THE KING', 'He is made of stone. He is still scared'], say: ['gary', 'PROTECT THE KING! He cannot run! He has no KNEES!'], mid: ['gary', 'For the garden! FOR THE GAAARDEN!'], text: 'Protect the Gnome King' },
+    { k: 'mini', at: 'autumn', type: i, name: 'Larry the Mower', sub: 'He has never lost a lawn', hp: 5.5, scale: 2, crew: [i, c], say: ['unk', 'Nice little garden. Be a shame if someone made it... SHORT.'], bye: ['gary', 'He is down! Quick, somebody plant something on him!'] },
+    give('pal', 'gary')] },
+  gil: { who: 'gil', name: 'Spare Parts', at: ['village', 24, 21], from: 7, hard: 3, r: 'A free upgrade of each kind', steps: [
+    call(['gil', 'You look tired. I can make you faster, stronger and harder to kill. I just need parts.'], ['gil', 'The parts are inside some very rude machines at the Lost and Found.']),
+    { k: 'smash', at: 'scrap:1', look: L.tapeMachine, n: 5, hp: 300, r: 1, h: 2.4, crew: [i, c, b, a], gap: 12, title: ['RUDE MACHINES', 'Take them apart. With bullets'], text: 'Break the machines for parts' },
+    { k: 'rush', to: 'town', title: ['HOT PARTS', 'They are melting a hole in your bag'], say: ['gil', 'Quick! Bring them before they melt through your trousers!'], crew: [i, a], text: 'Bring the parts to Gil' },
+    { k: 'give', kind: 'up', id: 'all' }] },
+};
+const JOBS = [ // the notice board in town never runs out
+  () => [{ k: 'haul', to: pick(['far:scrap', 'far:candy', 'far:swamp', 'far:autumn', 'far:ember', 'far:gloam']), look: pick([L.clock, L.mystery, L.pennies, L.crate]), who: 'gil', pay: 90, title: ['THE LONG WAY', 'A big ride for big money'], say: ['marge', 'It pays well. That is how you know it is a bad idea.'], crew: [i, c, h], blocks: [{ at: .4, type: pick([b, h, a]), name: pick(['Big Brenda', 'Loud Lucas', 'Mean Maureen']), sub: 'This is her road. Or his. Ask nicely', hp: 2.4, scale: 1.75, trick: pick(['ring', 'line', 'rain']), crew: [i, c], say: ['unk', 'Nice package. It would look better in MY house.'], bye: ['marge', 'Road is open! Keep going!'] }], bye: ['gil', 'For me? I did not order this. I will keep it.'] }],
+  () => [{ k: 'round', at: 'town', look: L.postbox, pay: 60, title: ['POST ROUND', 'Four letters, any order'], ev: [{ coins: 15 }, { title: ['NO JUNK MAIL', 'They mean it'], gang: [c, i, h, a] }, { food: 2 }, { bombs: 1, title: ['TICK TICK', 'Step away from the box'] }] }],
+  () => [{ k: 'rush', to: pick(['scrap', 'candy', 'ember', 'swamp', 'autumn', 'stop:5']), title: ['HOT DELIVERY', 'It is ticking again'], say: ['marge', 'Someone ordered a clock. A loud one.'], crew: [i, c, a], text: 'Deliver it before it goes off' }],
+  () => [{ k: 'fight', at: pick(['scrap', 'candy', 'ember', 'swamp', 'autumn']), title: ['STAFF MEETING', 'You were not invited'], waves: [[c, i, h], [b, a, i], [b, h, a, c, i]], event: pick(['moon', 'big', 'soap', 'hats', 'dance']) }],
+  () => [{ k: 'race', at: 'stop:2', who: 'rex', name: 'Rex', wheel: '#ffe14d', title: ['REX AGAIN', 'He says the last one did not count'], say: ['rex', 'Best of three. Best of five. Best of whatever it takes.'], bye: ['rex', 'Best of SEVEN!'] }],
+  () => [{ k: 'mini', at: pick(['scrap', 'candy', 'ember', 'swamp']), type: pick([b, h, a, i]), name: pick(['Angry Alan', 'Big Brenda', 'Loud Lucas', 'Mean Maureen']), sub: 'Wanted. Mostly unwanted', hp: 2.6, scale: 1.8, crew: [i, c, h], say: ['unk', 'So they sent a courier. I eat couriers. With mustard.'], bye: ['marge', 'Another one off the board. Nice work.'] }],
+  () => [{ k: 'chase', at: 'stop:1', name: 'A Fast Thief', make: chair, hp: 520, say: ['unk', 'It is not stealing if I am faster than you!'], bye: ['marge', 'Got him! Bring the chair back. We need chairs.'] }],
+];
+// ------------------------------------------------------------ set pieces
+let tower = null; const towerAt = () => { const [x, z] = at('quarry', -54, -84); return V(x, phys.H(x, z), z); };
+function towerRise(done) {
+  const p = towerAt(), C = place('quarry'), y = Math.atan2(C.x - p.x, C.z - p.z), eye = V(C.x, C.y, C.z); if (tower) { tower.position.y = p.y - 88; tower.visible = true; } G.save.tower = 1;
+  scene([
+    { d: 1.8, p: [rel(G.player.pos, G.player.yaw, 1.6, 1.4, 3), rel(G.player.pos, G.player.yaw, 1.2, 1.2, 2.4)], l: V(G.player.pos.x, G.player.pos.y + 1.6, G.player.pos.z), f: 50, say: ['marge', 'Do you feel that? Is the ground supposed to do that?'], at0() { sfx('rumble'); }, run: () => fx.shake(.05) },
+    { d: 4.6, p: [rel(eye, y, 6, 1.4, 12), rel(eye, y, 2, 2.4, 18)], l: (q, t) => V(p.x, p.y + 8 + smooth(.3, 4.4, t) * 38, p.z), f: [52, 66], title: ['HEAD OFFICE', 'It was under the hill the whole time'], at0() { sfx('roar'); }, run(t, dt) { const u = smooth(.2, 4.2, t); if (tower) tower.position.y = p.y - 88 * (1 - u); fx.shake(dt * 3); for (let k = 0; k < 3; k++) fx.dust(V(p.x + rand(-11, 11), p.y + .4, p.z + rand(-9, 9)), 2, '#c8b8a8', 8); if (Math.random() < dt * 4) sfx('rumble', null, .6); } },
+    { d: 2.6, p: [V(p.x + 14, p.y + 50, p.z + 26), V(p.x - 8, p.y + 58, p.z + 24)], l: V(p.x, p.y + 56, p.z), f: 48, say: ['boss', 'I see you, little courier. Come up, if you can find the KEYS.'], at0() { sfx('slam'); flash('#ff3b4e', 300); fx.shake(1); } },
+  ], done);
+}
+function ending(done) {
+  const P = G.player, T = office.at(0, 0), B = makeNpc('bigboss'), y = 0; B.root.scale.setScalar(.72); G.scene.add(B.root); const seat = office.at(0, -6), you = office.at(0, -2.4); P.pos.copy(you); P.yaw = P.camYaw = Math.PI; P.mountNow(); const pk = mesh(b => { b.mat('parcel').box(.5, .46, .46, 1, true); }); G.scene.add(pk); pk.visible = false; const card = mesh(b => { for (const s of [-1, 1]) { b.push(0, 0, 0, s * .45); b.mat('plain', '#fff4dc', .3).push(s * .15, 0, 0).box(.3, .4, .015).pop(); b.mat('plain', s > 0 ? '#ff8ac4' : '#5ee6c5', .5).push(s * .15, .06, -.012).box(.2, .26, .01).pop(); b.pop(); } }, false); G.scene.add(card); card.visible = false;
+  const gang = [['marge', -3.4, -4.6], ['rex', 3.6, -4.4], ['bess', -5.2, -3], ['gil', 5.4, -2.6], ['kevin', -2.4, -7], ['doug', 2.6, -7.2]].map(([id, x, z], i) => { const r = id === 'kevin' ? makeKevin() : id === 'doug' ? makeBailiff() : makeNpc(id), q = office.at(x, z); r.root.position.copy(q); r.root.rotation.y = Math.atan2(you.x - q.x, you.z + 3 - q.z); r.root.visible = false; G.scene.add(r.root); return { r, i, id, y: q.y }; });
+  const dance = dt => { for (const { r, i, id, y } of gang) { const t = G.time * 7 + i * 1.3, s = Math.sin(t); if (id === 'kevin') { rideKevin(r, dt || .016, { sp: 0, yaw: r.root.rotation.y, wave: true }); continue; } r.clear().set('shL', -2.6 + s * .5, 0, .3).set('shR', -2.6 - s * .5, 0, -.3).set('spine', 0, 0, s * .08).set('head', -.15, 0, s * .12); r.root.position.y = y + Math.abs(s) * .16; if (id === 'doug') r.set('shL', -.85, .3, .12).set('elL', -.75).set('door', 1.45, -.35); r.apply(dt || .016, 14); r.root.updateMatrixWorld(true); } };
+  const pose = (dt, f) => { B.clear(); f(B); B.root.position.copy(seat); B.root.rotation.y = 0; B.apply(dt || .016, 12); B.root.updateMatrixWorld(true); }; const cry = R => R.set('shL', -1.9 + Math.sin(G.time * 9) * .1, 0, -.35).set('elL', -1.6).set('shR', -1.9 - Math.sin(G.time * 9) * .1, 0, .35).set('elR', -1.6).set('head', .45); const calm = R => R.set('head', -.25, Math.sin(G.time) * .15).set('shL', -.2, 0, .2).set('shR', -.2, 0, -.2), hold = R => R.set('shL', -1.5, 0, -.1).set('shR', -1.5, 0, .1).set('elL', -.3).set('elR', -.3).set('head', .2), joy = R => R.set('shL', -2.9 + Math.sin(G.time * 12) * .2, 0, .3).set('shR', -2.9 - Math.sin(G.time * 12) * .2, 0, -.3).set('head', -.3);
+  scene([
+    { d: 4, p: [V(seat.x + 3, seat.y + 1.4, seat.z + 4), V(seat.x + 1.6, seat.y + 1.1, seat.z + 2.6)], l: V(seat.x, seat.y + 1, seat.z), f: 46, say: ['boss', 'You broke my chair. You broke my floors. You broke my DOUG. What is so important?'], run: (t, dt) => pose(dt, calm) },
+    { d: 3.2, p: [rel(you, Math.PI, 1.8, 1.5, 1.6), rel(you, Math.PI, 1.5, 1.4, 2.2)], l: V(you.x, you.y + 1.4, you.z), f: 50, say: ['marge', 'The package. Give him the package.'], at0() { pk.visible = true; pk.position.set(you.x, you.y + 1.25, you.z - .6); P.act = { t: 0, dur: 60, lock: 1, safe: 1, hands: 1, pose(a, R) { R.set('shL', -1.4, 0, -.1).set('shR', -1.4, 0, .1).set('elL', -.25).set('elR', -.25); } }; sfx('win'); }, run: (t, dt) => { pk.position.z = you.z - .6 - smooth(1.6, 3, t) * 2.4; pose(dt, calm); } },
+    { d: 4.4, p: [V(seat.x - 1.8, seat.y + 1.3, seat.z + 2.4), V(seat.x - .9, seat.y + 1.2, seat.z + 1.9)], l: V(seat.x, seat.y + 1.05, seat.z), f: 44, say: ['boss', 'It is... a birthday card. For me. Everybody signed it. It was posted FORTY YEARS ago.'], at0() { pk.visible = false; card.visible = true; card.position.set(seat.x, seat.y + .62, seat.z + .5); fx.confetti(V(seat.x, seat.y + 1.2, seat.z), 40, 5); sfx('seal'); }, run: (t, dt) => pose(dt, hold) },
+    { d: 4.4, p: [V(seat.x + 2.6, seat.y + .9, seat.z + 2.4), V(seat.x + 2, seat.y + 1, seat.z + 1.6)], l: V(seat.x, seat.y + .9, seat.z), f: 42, say: ['boss', 'I thought everybody forgot. So I built a very big chair. And a lot of forms.'], run: (t, dt) => pose(dt, cry), at0() { card.position.y = seat.y + .02; card.position.z += .5; card.position.x += .3; } },
+    { d: 4, p: [V(T.x + 6.5, T.y + 2.8, T.z + 5), V(T.x + 3.5, T.y + 2.2, T.z + 3.2)], l: V(T.x, T.y + 1.3, T.z - 4.5), f: 58, say: ['hall', 'Happy birthday, sir. I brought the good pens.'], title: ['SIGNED!', 'Forty years late. Still counts'], at0() { sfx('piano'); gang.forEach(q => { q.r.root.visible = true; }); fx.confetti(V(T.x, T.y + 5, T.z - 3), 140, 14); fireworks(V(T.x, T.y - 5, T.z - 4), 8); }, run: (t, dt) => { pose(dt, joy); dance(dt); } },
+    { d: 6, p: (q, t) => rel(you, Math.PI * .8 + t * .1, 0, 1.7, -5.6), l: V(you.x, you.y + 1.5, you.z - 1), f: 56, say: ['marge', 'That is it. The job is done. Best courier I ever had. Now, about tomorrow...'], at0() { flash(); sfx('win'); P.act = { t: 0, dur: 6, lock: 1, safe: 1, hands: 1, pose(a, R) { const s = Math.sin(a.t * 10) * .25; R.set('shL', -2.8 + s, 0, .3).set('shR', -2.8 - s, 0, -.3); } }; }, run: (t, dt) => { pose(dt, joy); dance(dt); if (Math.random() < dt * 3) fx.confetti(V(T.x + rand(-9, 9), T.y + 6, T.z + rand(-9, 9)), 24, 7); } },
+  ], () => { G.scene.remove(B.root, pk, card, ...gang.map(q => q.r.root)); P.act = null; G.save.over = true; done(); });
+}
+// ------------------------------------------------------------ the engine
+const owned = s => { const d = G.save; return s.kind === 'gun' ? d.weapons.includes(s.id) : s.kind === 'ability' ? d.abilities.includes(s.id) : s.kind === 'pal' ? d.pals.includes(s.id) : s.kind === 'key' ? d.keys.includes(s.id) : false; };
+const KEYS = { k1: ['The Pig Key', 'It smells like coins.'], k2: ['The Clean Key', 'Very clean. Still wet.'], k3: ['The Chicken Key', 'It is warm. Do not ask where it was.'] };
+let folk = [], leash = 0, wait = 0;
+export const story = {
+  beat: null, hard: 0, from: null, press: { pos: V(0, -999, 0), r: 3, label: '', fn2: null }, folk, on: null,
+  get kiosk() { return this.step?.k === 'kiosk' ? this.step.id : null; }, get hall() { return this.step?.k === 'hall' && G.save.stage >= 2 && G.save.stage < 5; }, get busy() { return !!(this.beat && ['fight', 'mini', 'chase', 'flee', 'race', 'guard', 'smash', 'sneak', 'boss', 'kiosk', 'escort', 'air', 'storm'].includes(this.step?.k) && this.beat.anchor && dist2(this.beat.anchor, G.player.pos) < 90) || !!this.beat?.hot; },
+  // which mission hands this over
+  source(id) { for (const [n, M] of MISSIONS.entries()) if (M.steps.some(s => s.k === 'give' && s.id === id || s.k === 'mouth' && id === 'house')) return G.save.mi >= n ? `Mission ${n + 1}: ${M.name}.` : `Later in chapter ${M.ch}: ${CH[M.ch]}.`; for (const k in SIDES) if (SIDES[k].steps.some(s => s.id === id)) return `Side job: ${SIDES[k].name}. ${{ bess: 'Talk to Bess at the farm', gary: 'Talk to Gary in the village', gil: 'Talk to Gil in the village' }[SIDES[k].who]}.`; return 'You start with it.'; },
+  mission(d = G.save) { return MISSIONS[clamp(d.mi, 0, MISSIONS.length - 1)]; },
+  label(d) { if (d.over) return 'Story finished'; const n = d.mi < 0 ? this.old(d) : d.mi; return `Mission ${n + 1} of ${MISSIONS.length}: ${MISSIONS[n].name}`; },
+  // a save from before there was a story: work out how far that courier had got
+  old(d) { if (d.stage >= 5) return num(d.weapons.includes('house') ? 'Wrong Address' : 'Town Hall'); let n = d.stage >= 1 ? 1 : 0; const has = s => s.kind === 'gun' ? d.weapons.includes(s.id) : d.abilities.includes(s.id); const top = num('Town Hall'); while (n < top && MISSIONS[n].steps.some(s => s.k === 'give') && MISSIONS[n].steps.filter(s => s.k === 'give' && s.kind !== 'pal').every(has) && !MISSIONS[n].steps.some(s => s.kind === 'pal')) n++; return n; },
+  init() {
+    this.stop(); folk = this.folk = []; G.interact.push({ net: 'press', pos: this.press.pos, get r() { return story.press.r; }, get label() { return story.press.label; }, ok: () => !!this.press.fn2 && !G.player.carry && !G.scene2, fn: () => { sfx('click'); this.press.fn2?.(); } });
+    for (const id in SIDES) { const S = SIDES[id], [x0, z0] = at(...S.at), p = V(x0, 0, z0); for (let n = 0; n < 6 && phys.push(p, .7, 1.9, .6); n++); p.y = phys.ground(p.x, p.z, phys.H(p.x, p.z) + 1, 1); const g = new THREE.Group(); let rig = null; if (S.who === 'gary') { const q = mesh(gnomeShape); q.scale.setScalar(1.7); g.add(q); g.gn = q; } else { rig = makeNpc(S.who); g.add(rig.root); } const mk = mesh(b => { b.mat('plain', '#ffc93c', 1.1).push(0, .32, 0).box(.18, .5, .18, 1.2).pop(); b.push(0, 0, 0).box(.18, .18, .18).pop(); }, false, false); mk.position.y = S.who === 'gary' ? 1.5 : 2.3; g.add(mk); g.position.copy(p); g.rotation.y = Math.atan2(-Math.sin(1), 1); G.scene.add(g); const F = { id, S, p, g, rig, mk, t: rand(9) }; folk.push(F); G.interact.push({ net: 'f' + id, pos: p, r: 2.5, get label() { return G.save.sd?.id === id ? 'Give up this job' : `Talk to ${S.who[0].toUpperCase() + S.who.slice(1)}`; }, ok: () => this.open(F) && !G.player.carry && !G.boss.awake && !G.quests.ev && !G.scene2, fn: () => this.talk(F) }); }
+    { const [x0, z0] = at('village', 6.5, 22), p = V(x0, 0, z0); for (let n = 0; n < 6 && phys.push(p, 1, 1.9, .6); n++); p.y = phys.H(p.x, p.z); const q = mesh(b => { b.mat('plank', '#a56a44'); for (const s of [-1, 1]) b.push(s * 1, -.4, 0).box(.16, 2.8, .16).pop(); b.mat('plank', '#c98a5a').push(0, .8, 0).box(2, 1.3, .1).pop(); b.mat('roof', '#ef3e4a').push(0, 2.3, 0).box(2.5, .16, .7, .8).pop(); b.mat('paper'); for (const [u, v, r] of [[-.6, 1.3, .1], [0, 1.45, -.06], [.55, 1.25, .08], [-.25, .92, -.1], [.4, .88, .05]]) { b.push(u, v, .062, 0, 0, r).pic(.42, .44).pop(); b.push(u, v, -.062, Math.PI, 0, r).pic(.42, .44).pop(); } b.mat('plain', '#ef3e4a', .4); for (const [u, v] of [[-.6, 1.7], [0, 1.85], [.55, 1.65]]) b.push(u, v, .08).blob(.03, .03, .02, 1, 0, 0).pop(); }); q.position.copy(p); q.rotation.y = Math.PI; G.scene.add(q); phys.box(p.x, p.z, 1.1, .15, p.y - 1, p.y + 2.4, Math.PI); this.board = p; G.interact.push({ net: 'board', pos: V(p.x, p.y, p.z - .9), r: 2.2, get label() { return G.save.sd?.id === 'job' ? 'Give up this job' : 'Take a job'; }, ok: () => (G.save.mi > 4 || G.save.over) && !G.player.carry && !G.boss.awake && !G.quests.ev && !G.scene2, fn: () => { if (G.save.sd) this.drop(); else this.side({ id: 'job', n: Math.floor(Math.random() * JOBS.length) }); } }); }
+    tower = mesh(L.tower); const p = towerAt(); tower.position.copy(p); tower.rotation.y = Math.atan2(place('quarry').x - p.x, place('quarry').z - p.z); tower.visible = false; G.scene.add(tower); this.towerPos = p; tower.col = phys.box(p.x, p.z, 7.5, 6.5, p.y - 3, p.y + 64, tower.rotation.y); tower.col.on = false;
+  },
+  open(F) { const s = G.save; return !s.side[F.id] && s.mi >= F.S.from; },
+  talk(F) { if (G.save.sd) { if (G.save.sd.id === F.id) this.drop(); else G.ui.toast('Finish the job you have first.', 1.8); return; } this.side({ id: F.id }); },
+  side(d) { if (d.id !== 'job' || !d.steps) this.jobs = null; G.save.sd = { st: 0, ...d }; G.save.spots = {}; this.stop(); this.begin(); G.ui.title(d.id === 'job' ? 'A NEW JOB' : SIDES[d.id].name.toUpperCase(), d.id === 'job' ? 'From the notice board' : 'Side job: ' + SIDES[d.id].r); sfx('event'); },
+  drop() { this.stop(); G.save.sd = null; G.save.spots = {}; for (const e of G.enemies.list) if (e.event === 'story') e.gone = true; G.ui.toast('Job given up. No hard feelings.', 2); this.begin(); },
+  // what we are doing right now
+  plan() { const s = G.save; if (s.sd) { if (s.sd.id === 'job') { this.jobs ||= JOBS[s.sd.n % JOBS.length](); return { name: 'Notice board', hard: s.over ? 6 : this.mission().hard, steps: this.jobs, ch: 0 }; } return { ...SIDES[s.sd.id], ch: 0, hard: Math.max(SIDES[s.sd.id].hard, this.mission().hard * .6) }; } return s.over || s.mi >= MISSIONS.length ? null : MISSIONS[s.mi]; },
+  begin() {
+    const s = G.save; if (G.quests.over) return; if (s.mi < 0) { s.mi = this.old(s); if (s.stage >= 5) for (const M of MISSIONS.slice(0, num('Town Hall'))) for (const q of M.steps) if (q.k === 'give') this.take(q); } if (s.mi > num('Wrong Address') || s.tower) { tower.visible = true; tower.position.y = this.towerPos.y; }
+    const M = this.plan(); this.stop(); this.M = M; this.hard = M ? M.hard : 6; G.enemies.level = this.hard; if (!M) return; const st = s.sd ? s.sd.st : s.st; // in the tower, the lift remembers the floor
+    if (M.steps[st]?.k !== 'floor' && !s.sd) { let n = null; for (let j = 0; j < st; j++) if (M.steps[j].k === 'floor') n = M.steps[j].n; if (n !== null) office.enter(n, true); } this.start(st);
+  },
+  start(n) { const M = this.M; this.beat?.end?.(); this.beat = null; this.step = null; this.press.fn2 = null; if (!M) return; if (n >= M.steps.length) { this.finish(); return; } const s = G.save; if (s.sd) s.sd.st = n; else s.st = n; if (n === 0 && !s.sd) this.intro = 1; if (n > 0 && s.sd === null && this.M) this.intro = 0; this.from = G.player.pos.clone(); this.step = M.steps[n]; if (this.step.k === 'hall' && s.stage < 2) s.stage = 2; this.beat = BEATS[this.step.k](typeof this.step.at === 'function' ? { ...this.step, at: this.step.at() } : this.step); if (s.time > 6) G.saveNow(); },
+  stop() { this.beat?.end?.(); this.beat = null; this.step = null; this.press.fn2 = null; G.vip = null; G.ui.named?.(null); if (G.enemies) for (const e of G.enemies.list) if (e.event === 'story') e.gone = true; },
+  restart() { const s = G.save; G.hall.awake && G.hall.settle(); if (s.sd) s.sd.st = 0; else s.st = 0; s.spots = {}; G.fights.stop(); office.leave(); G.arena = null; G.quests.cancel(); G.absurd.stop(); G.player.act = null; camrig.shot = null; G.scene2 = false; G.ui.cinema(false); this.stop(); this.begin(); G.ui.title(this.M?.name.toUpperCase() || 'FREE', 'From the start'); },
+  finish() {
+    const s = G.save, side = !!s.sd, id = s.sd?.id, pay = Math.round((side ? 22 : 18) + this.hard * 7); s.coins += pay; s.spots = {}; sfx('seal'); if (side) { if (id !== 'job') s.side[id] = 1; else s.jobs = (s.jobs || 0) + 1; s.sd = null; this.jobs = null; } else { s.mi++; s.st = 0; } if (!s.over) G.ui.title(side ? 'JOB DONE' : 'MISSION DONE', `+${pay} bolts`); fx.confetti(G.player.pos.clone().setY(G.player.pos.y + 2), 50, 9); G.ui.dirty = true; this.beat = null; this.step = null; this.M = null; wait = 3.2; if (s.over && !side) { wait = 0; s.mi = MISSIONS.length; this.credits(); } G.saveNow();
+  },
+  credits() { office.leave(); G.ui.win(true); },
+  take(s) { const d = G.save, P = G.me; if (s.kind === 'gun') P.give(s.id, true); else if (s.kind === 'ability') { if (!d.abilities.includes(s.id)) d.abilities.push(s.id); if (!d.equip.includes(s.id)) { const f = [0, 1, 2].findIndex(i => !d.equip[i]); if (f >= 0) d.equip[f] = s.id; } G.ui.abilities(); } else if (s.kind === 'pal') { if (!d.pals.includes(s.id)) d.pals.push(s.id); } else if (s.kind === 'key') { if (!d.keys.includes(s.id)) d.keys.push(s.id); } },
+  give(s, done) {
+    if (owned(s)) { done(); return; } const d = G.save; if (s.kind === 'up') { for (const k in LEVELS) d.lv[k] = Math.min(MAXLV + 1, d.lv[k] + 1); G.me.tough(); G.co?.tellAll(['tune']); unlock('up', 'all', 'Tuned up!', 'Health, speed and damage', 'You are a little bit better at everything.', done); return; }
+    const T = s.kind === 'gun' ? [WEAPONS[s.id].name, 'New gun: ' + WEAPONS[s.id].type, WEAPONS[s.id].tip] : s.kind === 'ability' ? [ABILITIES[s.id].name, 'New ability', ABILITIES[s.id].desc] : s.kind === 'pal' ? [PALS[s.id].name, 'New friend', PALS[s.id].d] : [KEYS[s.id][0], `Key ${d.keys.length + 1} of 3`, KEYS[s.id][1]];
+    unlock(s.kind, s.id, T[0], T[1], T[2], () => { this.take(s); if (s.kind === 'gun') G.me.equip(s.id); if (s.kind === 'pal') pals.choose(s.id); if (s.kind === 'ability' && !d.equip.includes(s.id)) { d.equip[2] = s.id; G.ui.abilities(); } G.saveNow(); G.after(.9, done); });
+  },
+  // after a defeat: close to where it went wrong, not on top of it
+  respot() { const k = this.plan(), st = G.save.sd ? G.save.sd.st : G.save.st, q = k?.steps[st]; if (!q || !this.lastA || G.cave || G.tower) return; const P = G.player, A = this.lastA; for (let n = 0; n < 40; n++) { const a = rand(6.28), r = rand(30, 40), x = A.x + Math.sin(a) * r, z = A.z + Math.cos(a) * r, y = phys.H(x, z), p = V(x, y, z); if (phys.out(x, z, 3) || y < phys.water || phys.push(p, .6, 2)) continue; P.pos.set(x, y, z); P.yaw = P.camYaw = Math.atan2(A.x - x, A.z - z); P.mountNow(); camrig.snap(); G.wild.now(P.pos, 120); return; } },
+  doorstep() { const T = this.towerPos, q = place('quarry'), d = V(q.x - T.x, 0, q.z - T.z).normalize(), x = T.x + d.x * 12, z = T.z + d.z * 12; return V(x, phys.H(x, z), z); },
+  // a guest has no story engine running, only the scenery
+  visit() { this.stop(); this.M = null; this.hard = this.mission().hard; },
+  target() { return this.beat?.target?.() || null; },
+  get towerY() { return tower.position.y; }, set towerY(y) { tower.position.y = y; }, ready() { if (tower && !G.netScene && (G.save.mi > num('Wrong Address') || G.save.tower)) tower.position.y = this.towerPos.y; },
+  // the people and the tower, which are there for everyone
+  ambient(dt) {
+    const P = G.me, s = G.save; for (const F of folk) { const d = dist2(F.p, P.pos), v = this.open(F) || s.sd?.id === F.id; F.g.visible = v && d < 90; if (!F.g.visible) continue; F.t += dt; F.mk.position.y = (F.rig ? 2.25 : 1.4) + Math.sin(F.t * 3) * .08; F.mk.rotation.y = F.t * 2; F.g.rotation.y = Math.atan2(P.pos.x - F.p.x, P.pos.z - F.p.z); if (F.rig) { F.rig.clear().set('shL', d < 14 ? -2.7 + Math.sin(F.t * 9) * .25 : -.1, 0, .25).set('elL', -.3).set('shR', -.1, 0, -.25).set('elR', -.5).set('head', Math.sin(F.t * 1.6) * .08, 0, Math.sin(F.t) * .06); F.rig.apply(dt, 12); } else F.g.gn.position.y = Math.abs(Math.sin(F.t * 5)) * (d < 14 ? .22 : .04); }
+    if (tower.visible) tower.col.on = true; else tower.col.on = false; tower.visible = (s.mi > num('Wrong Address') || !!s.tower || s.over || tower.position.y < this.towerPos.y - 1 && (G.scene2 || G.netScene)) && dist2(P.pos, tower.position) < 420 && !G.tower;
+  },
+  update(dt) {
+    const P = G.player, s = G.save; this.ambient(dt); if (G.scene2) return; if (!this.M) { if (wait > 0) { wait -= dt; if (wait <= 0) this.begin(); return; } if (!this.plan()) { G.ui.objective(s.over ? 'All delivered! Ride free, or take a job in the village' : null, null); return; } this.begin(); return; }
+    if (this.intro && P.grounded && !camrig.shot) { this.intro = 0; const n = s.mi, M = this.M; if (!s.sd) G.ui.title(M.name.toUpperCase(), (n === 0 || MISSIONS[n - 1].ch !== M.ch ? `Chapter ${M.ch}: ${CH[M.ch]}` : `Mission ${n + 1}`)); }
+    const B = this.beat; if (!B) return; if (B.anchor) this.lastA = B.anchor.clone(); B.tick?.(dt); if (B.done) { const n = (s.sd ? s.sd.st : s.st) + 1; this.start(n); return; } if (this.beat !== B) return;
+    const T = B.text?.(); if (T) G.ui.objective(T, B.k ?? null); else if (!G.quests.ev) G.ui.objective(null);
+    leash -= dt; if (leash < 0) { leash = 1; for (const e of G.enemies.list) if (e.event === 'story' && !e.dead && !e.quiet) { const P = G.co ? G.co.prey(e) : G.player, d = dist2(e.pos, P.pos); e.idleN = d > 30 && e.lastHit > 6 ? (e.idleN || 0) + 1 : 0; if (d > 62 || e.idleN > 14) { e.idleN = 0; const [x, z] = G.enemies.ring(P.pos, 13, 22); e.pos.set(x, phys.ground(x, z, phys.H(x, z) + 1.6, .6), z); e.vel.set(0, 0, 0); fx.papers(e.pos, 8, 4); } } }
+  },
+};
+G.story = story;
