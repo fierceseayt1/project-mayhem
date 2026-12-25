@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Project Mayhem</title>
+<meta name="claude:search" content="Project Mayhem is a playable 3D third-person survival shooter for phones and desktop browsers. You are a courier on a unicycle with one package and one signature to get. Play a 36-mission story in a huge random open world with twelve biomes, five giant bosses, thirteen strange guns, eight abilities, five friends who fight beside you, four save slots, character select and an endless mode. An absurd low-poly, pixel-textured indie action game.">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<link rel="stylesheet" href="lib/fonts.css">
+<link rel="stylesheet" href="css/game.css">
+<script type="importmap">{"imports":{"three":"./lib/three.module.min.js"}}</script>
+</head>
+<body class="loading menu">
+<canvas id="game" aria-label="Game view"></canvas>
+<div id="tint"></div><div id="hurt"></div><div id="flash"></div>
+<div id="floats"></div><div id="mates"></div>
+
+<div id="hud">
+  <div id="tl">
+    <div id="hp" data-i="heart" data-c="#ef3e4a"><div class="bar"><i></i></div><b>100</b></div>
+    <div id="tl2"><span id="cn" data-i="bolt" data-c="#b9720f"><b>0</b></span><span id="ht" data-i="hat"><b>0</b></span><button id="bn" data-i="bun" aria-label="Eat a sandwich"><b>0</b><kbd>H</kbd></button><span id="seals"><i></i><i></i><i></i></span></div>
+  </div>
+  <div id="tc"><div id="obj"><span></span><i></i></div><div id="mh"><em>Mayhem</em><div class="bar"><i></i></div></div><div id="bs"><b>The Great Town Hall</b><div class="bar"><i></i></div></div></div>
+  <div id="cross"><i></i><i></i><i></i><i></i><u></u></div>
+  <div id="hdir"><i></i></div>
+  <div id="mark"><i></i><b></b></div>
+  <button id="mp" class="tl" data-go="map" data-i="map" aria-label="Map"><kbd>M</kbd></button>
+  <button id="pz" data-go="pause" data-i="pause" aria-label="Pause"></button>
+  <div id="bal" class="ok r" role="img" aria-label="Balance"><b class="L"></b><div class="trk"><i class="rz"></i><i class="az"></i><i class="gz"></i><u></u><div class="pin"><span></span></div><div class="rec"><i></i><em></em></div></div><b class="R"></b></div>
+  <div id="desk"><div class="dk" id="dk0"><kbd>Q</kbd><span></span></div><div class="dk" id="dk1"><kbd>F</kbd><span></span></div><div class="dk" id="dk2"><kbd>X</kbd><span></span></div><div class="dk mv" data-i="crouch"><kbd>C</kbd><span>Drift</span></div><div class="dk mv" data-i="dodge"><kbd>V</kbd><span>Dodge</span></div><div class="dk mv hk" data-i="honk"><kbd>T</kbd><span>Honk</span></div></div>
+</div>
+<div id="touch">
+  <div id="stick"><div id="nub"></div></div>
+  <button class="tb big" data-k="fire" data-i="fire" aria-label="Fire"></button>
+  <button class="tb" data-k="jump" data-i="jump" aria-label="Jump"></button>
+  <button class="tb" data-k="aim" data-i="aim" aria-label="Aim"></button>
+  <button class="tb sm" data-k="reload" data-i="reload" aria-label="Reload"></button>
+  <button class="tb sm" data-k="crouch" data-i="crouch" aria-label="Crouch or drift"></button>
+  <button class="tb sm" data-k="dodge" data-i="dodge" aria-label="Dodge"></button>
+  <button class="tb sm" data-k="run" data-i="run" aria-label="Sprint on or off"></button>
+  <button class="tb sm" data-k="honk" data-i="honk" aria-label="Honk"></button>
+  <button class="tb ab" data-k="ab0" aria-label="Ability 1"></button>
+  <button class="tb ab" data-k="ab1" aria-label="Ability 2"></button>
+  <button class="tb ab" data-k="ab2" aria-label="Ability 3"></button>
+  <button class="tb" id="use" data-k="use" data-i="use" aria-label="Interact"><kbd>E</kbd><span></span></button>
+  <button class="tb" id="wp" data-k="next" aria-label="Next weapon"><kbd>1-9</kbd><span id="w-n"></span><img id="w-i" alt=""><span id="w-a"><b id="w-m">0</b>/<span id="w-r">0</span></span><i id="w-l"></i></button>
+</div>
+<div id="msgs">
+  <div id="toast" role="status"></div>
+  <div id="title"><b id="ti-a"></b><span id="ti-b"></span></div>
+  <div id="stamp"><b id="st-a"></b><span id="st-b"></span></div>
+  <div id="ticket"><small>New ticket</small><b id="tk-n"></b><span id="tk-c"></span></div>
+  <div id="loot"><div id="lt-i"></div><div><small id="lt-t"></small><b id="lt-n"></b><span id="lt-d"></span></div></div>
+  <div id="line"></div>
+  <div id="call"><img id="ca-i" alt=""><div><b id="ca-n"></b><span id="ca-t"></span></div></div>
+  <div id="svd">Saved</div>
+  <button id="skip">Skip</button>
+</div>
+<div id="editbar"><span>Drag any button</span><button class="btn" data-go="editreset">Reset</button><button class="btn hot" data-go="editdone">Done</button></div>
+
+<div id="fade"></div>
+<div id="go"><b>GAME OVER</b><i>you suk:D</i></div>
+<section class="panel" id="p-menu"><small id="ver">Version 3.1.1</small>
+  <div class="mn">
+    <h1><span>Project</span>Mayhem</h1>
+    <p>One package. One signature. A Town Hall that would rather fight you.</p>
+    <button class="btn hot" id="mn-play" data-go="play">Play</button>
+    <button class="btn" id="mn-co" data-go="friends">Multiplayer</button>
+    <button class="btn" id="mn-over" data-go="over">Overtime</button>
+    <div class="two"><button class="btn" data-go="newgame">New game</button><button class="btn" data-go="slots">Load game</button></div>
+    <div class="two"><button class="btn" data-go="settings">Settings</button><button class="btn" data-go="how">Controls</button></div>
+    <button class="btn" id="mn-exit">Quit to desktop</button>
+    <small id="mn-best"></small>
+  </div>
+</section>
+<section class="panel" id="p-pause"><div class="sheet"><h2>On hold</h2><p id="ps-obj"></p><div id="ps-co"><span>Room code <b id="ps-code"></b></span><button class="btn" data-go="cocopy">Copy invite</button><div id="ps-who" class="crew"></div><div id="ps-pub" class="pubr"><div class="seg"><button data-go="copublic">Everyone</button><button data-go="coprivate">Code only</button></div><small class="pubsay"></small></div></div><button class="btn hot" data-go="resume">Carry on</button><div class="grid2"><button class="btn" data-go="map">Map</button><button class="btn" data-go="kit">Equipment</button><button class="btn" data-go="cites">Tickets</button><button class="btn" data-go="settings">Settings</button><button class="btn" data-go="how">Controls</button><button class="btn" data-go="savegame">Save game</button><button class="btn" data-go="slots">Load game</button><button class="btn" data-go="restart">Restart mission</button><button class="btn" id="ps-over" data-go="over">Start Overtime</button></div><button class="btn" data-go="quit">Main menu</button></div></section>
+<section class="panel" id="p-co"><div class="sheet"><h2>Multiplayer</h2><p>Up to five people play the whole story together, each as a different character.</p><label class="row"><span>Your name</span><input type="text" id="co-name" maxlength="14" placeholder="Friend"></label><h3>Host a lobby</h3><div class="row"><span>Who can join</span><div class="seg"><button data-go="copublic">Everyone</button><button data-go="coprivate">Code only</button></div></div><div class="two"><button class="btn hot" id="co-new" data-go="conew">New world</button><button class="btn" id="co-load" data-go="coload">Saved world</button></div><h3>Join a lobby</h3><button class="btn hot" id="co-list" data-go="colist">Lobby list</button><div class="two"><input type="text" id="co-code" maxlength="200" placeholder="Room code" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Room code"><button class="btn hot" id="co-join" data-go="cojoin">Join</button></div><p id="co-note" role="status"></p><button class="btn" data-go="back">Back</button></div></section>
+<section class="panel" id="p-list"><div class="sheet wide"><div class="lbt"><h2>Lobbies</h2><button class="btn" data-go="corefresh">Refresh</button></div><p id="ls-n" role="status"></p><div class="scroll"><div id="ls-box"></div></div><button class="btn" data-go="back">Back</button></div></section>
+<section class="panel" id="p-lobby"><div class="sheet wide"><div class="lbt"><div><small>Room code</small><b id="lb-code"></b></div><div class="lbb"><button class="btn" id="lb-set" data-go="coworld">World settings</button><button class="btn" data-go="cocopy">Copy invite</button></div></div><h3>Pick who you are</h3><div class="scroll"><div class="heroes" id="lb-h"></div></div><div id="lb-crew" class="crew"></div><div id="lb-pub" class="pubr"><div class="seg"><button data-go="copublic">Everyone</button><button data-go="coprivate">Code only</button></div><small class="pubsay" role="status"></small></div><p id="lb-w"></p><div class="two"><button class="btn" data-go="coleave">Leave</button><button class="btn hot" id="lb-go" data-go="costart">Start</button></div></div></section>
+<section class="panel" id="p-slots"><div class="sheet wide"><h2 id="sl-t">Load game</h2><div class="scroll"><div id="sl-box"></div></div><button class="btn hot" data-go="back">Back</button></div></section>
+<section class="panel" id="p-new"><div class="sheet wide"><h2 id="nw-t">New game</h2><div class="scroll" id="nw-box"></div><div class="two"><button class="btn" id="nw-back" data-go="back">Back</button><button class="btn hot" id="nw-go" data-go="create">Start</button></div></div></section>
+<section class="panel" id="p-settings"><div class="sheet"><h2>Settings</h2><div class="scroll" id="set-box"></div><div class="two"><button class="btn" data-go="edit">Move touch buttons</button><button class="btn hot" data-go="back">Back</button></div></div></section>
+<section class="panel" id="p-map"><div class="sheet"><canvas id="map-c" role="img" aria-label="Map of the whole world. Tap to place a marker."></canvas><div class="mside"><h2>Map</h2><b id="map-o"></b><p>Tap to drop a marker. Drag to move, scroll or pinch to zoom.</p><div class="two zm"><button class="btn" id="map-out" aria-label="Zoom out">−</button><button class="btn" id="map-in" aria-label="Zoom in">+</button></div><ul><li><i style="background:#ff3b4e"></i>You</li><li class="mt"><i style="background:#5ee6c5"></i>Friends</li><li><i style="background:#ff5fc0"></i>Your mission</li><li><i style="background:#ffc93c"></i>Someone needs help</li><li><i style="background:#5aa8f2"></i>Toilets you can flush to</li><li><i style="background:#b9720f"></i>Rest stops</li><li><i class="x"></i>Something odd</li></ul><small id="map-n"></small><button class="btn" id="map-x">Remove marker</button><button class="btn hot" data-go="back">Back</button></div></div></section>
+<section class="panel" id="p-kit"><div class="sheet wide"><h2>Equipment</h2><div class="scroll"><h3>Abilities, pick three</h3><div class="cards" id="kit-ab"></div><h3>Weapons</h3><div class="cards" id="kit-w"></div><h3>Friends, one at a time</h3><div class="cards" id="kit-p"></div><h3>Upgrades</h3><p id="kit-l"></p><ul id="kit-u"></ul></div><button class="btn hot" data-go="back">Back</button></div></section>
+<section class="panel" id="p-shop"><div class="sheet wide"><h2>Vending machine <small><b id="shop-c">0</b> bolts</small></h2><div class="scroll"><div class="cards" id="shop-box"></div></div><button class="btn hot" data-go="back">Walk away</button></div></section>
+<section class="panel" id="p-cites"><div class="sheet"><h2>Tickets</h2><p id="ct-n"></p><div class="scroll"><ul id="ct-box"></ul></div><button class="btn hot" data-go="back">Back</button></div></section>
+<section class="panel" id="p-how"><div class="sheet wide"><h2>Controls</h2><div class="scroll how">
+  <h3>Touch</h3><p>Left side: pedal. The double arrow button switches sprinting on and off. Right side: look. The fire button also looks while you hold it. Tap the weapon card to swap. Crouch at speed to drift, or slowly to tuck low and steady. The folded paper at the top is the map.</p>
+  <h3>Going really fast</h3><p>Sprint, jump, then crouch as you land. You slide away much faster than you can pedal. Jump again before it runs out to keep going.</p>
+  <h3>Staying upright</h3><p>The balance bar shows which way you are tipping. Push left or right, away from the danger, to bring the wheel back to the middle. Short pushes work better than long ones. Speed, sharp turns, planks, recoil and being hit all make it harder. A fall does not hurt, but it costs about four seconds of pride.</p>
+  <h3>Keyboard and mouse</h3><p><kbd>WASD</kbd> pedal <kbd>A</kbd> <kbd>D</kbd> balance <kbd>Shift</kbd> faster <kbd>Space</kbd> jump <kbd>C</kbd> drift, or tuck when slow <kbd>M</kbd> map <kbd>H</kbd> eat a sandwich <kbd>V</kbd> dodge <kbd>R</kbd> reload <kbd>E</kbd> interact <kbd>Q</kbd> <kbd>F</kbd> <kbd>X</kbd> abilities <kbd>1-9</kbd> or wheel swap weapon <kbd>Esc</kbd> pause <kbd>F11</kbd> full screen</p>
+  <h3>The story</h3><p>Follow the marker. New guns, abilities and friends come with the missions. Vending machines sell health, speed, damage and sandwiches. People with a yellow ! have their own jobs for you, and the notice board in the village always has work.</p>
+  <h3>Multiplayer</h3><p>Press Multiplayer. Host a lobby, or join one from the lobby list or with a room code. A lobby for everyone shows up in the list, and a code only lobby does not. The host can remove players. The host's game keeps the save. Everybody has their own bolts, upgrades and sandwiches. Guns, abilities and crates are shared. If you fall, you come back next to a friend. The menus do not pause the game, but nothing can hurt you in there.</p>
+  <h3>Useful rumours</h3><p>Hats stop bullets. Staff respect a lunch break. Barrels can be carried. So can chickens. Nobody jumps a queue.</p></div><button class="btn hot" data-go="back">Back</button></div></section>
+<section class="panel" id="p-confirm"><div class="sheet"><h2 id="cf-t"></h2><p id="cf-s"></p><div class="two"><button class="btn" data-go="back">No</button><button class="btn hot" id="cf-y" data-go="yes">Yes</button></div></div></section>
+<section class="panel" id="p-dead"><div class="sheet"><h2>Returned to sender</h2><p id="ov-s"></p><p id="ov-m"></p><button class="btn hot" id="ov-b" data-go="retry">Resume the mission</button><button class="btn" data-go="quit">Main menu</button></div></section>
+<section class="panel" id="p-win"><div class="sheet"><h2>Signed for</h2><p id="wn-c"></p><ul id="wn-s"></ul><button class="btn hot" data-go="credits">Roll credits</button><button class="btn" data-go="over">Work Overtime</button><div class="two"><button class="btn" data-go="carry">Keep exploring</button><button class="btn" data-go="quit">Main menu</button></div></div></section>
+
+<section class="panel" id="p-credits"><div class="roll"><div class="rl"><h1><span>Project</span>Mayhem</h1><p>A story about one package</p><b>Starring</b><p>You, on one wheel</p><p>Marge, on the phone</p><p>Kevin, a sheep</p><p>Doug and Linda</p><p>Rex Rapid, second fastest</p><p>Barbara</p><p>Gary, still at war</p><b>With</b><p>The Town Hall as himself</p><p>The Frozen Assets</p><p>The Final Rinse</p><p>Mother Cluck</p><p>and The Big Boss as the birthday boy</p><b>Made by</b><p>FierceSea, with Claude</p><b>No chickens were harmed</b><p>They were very good at this</p><p>Thank you for delivering</p></div></div><button class="btn hot" data-go="back">Back</button></section>
+
+<div id="load"><h1><span>Project</span>Mayhem</h1><div class="bar" id="ld-b"><i></i></div><p id="ld-t">Loading</p></div>
+<script src="pc.js"></script>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
