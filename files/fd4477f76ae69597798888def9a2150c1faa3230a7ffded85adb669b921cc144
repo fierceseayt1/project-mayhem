@@ -1,0 +1,61 @@
+// Hits, explosions, projectiles, pickups, noise and red-tape tethers.
+import { G, V, rand, pick, clamp, dist2, sweep, emit } from './core.js';
+import { phys } from './physics.js';
+import { fx, SH } from './fx.js';
+import { sfx } from './audio.js';
+import { mesh } from './characters.js';
+const o1 = V(), pr = [], picks = [], tethers = []; const kinds = {};
+const sphere = (o, d, c, r) => { o1.subVectors(c, o); const b = o1.dot(d); if (b < 0) return Infinity; const q = o1.lengthSq() - b * b; return q > r * r ? Infinity : b - Math.sqrt(r * r - q); };
+const post = (o, d, p, r, h) => { const dx = o.x - p.x, dz = o.z - p.z, a = d.x * d.x + d.z * d.z, b = dx * d.x + dz * d.z, q = b * b - a * (dx * dx + dz * dz - r * r); if (q < 0 || a < 1e-6) return Infinity; const t = (-b - Math.sqrt(q)) / a; if (t < 0) return Infinity; const y = o.y + d.y * t - p.y; return y > -.05 && y < h ? t : Infinity; };
+export const combat = {
+  targets: [], // props that can be shot: {pos,r,h,hit(dmg,info),live}
+  ray(o, d, max, { mag = 0, min = 0, pierce } = {}) {
+    const w = phys.ray(o, d, max); const R = { t: w.t, world: w.hit, n: w.n, col: w.col, e: null, head: false, tgt: null }; const list = [];
+    for (const e of G.enemies.list) { if (!e.solid) continue; const s = e.def.scale || 1, h = sphere(o, d, e.headPos, e.def.headR + mag * .6), b = post(o, d, e.pos, e.def.r * (1 + (e.inflate || 0)) + mag, e.def.h * s); const t = Math.min(h, b); if (t < min || t === Infinity) continue; if (pierce) { if (t < w.t) list.push({ e, t, head: h <= b + .35 }); } else if (t < R.t) { R.t = t; R.e = e; R.head = h <= b + .35 && h < Infinity; R.tgt = null; } }
+    for (const q of this.targets) { if (q.live === false) continue; const t = post(o, d, q.pos, q.r + mag * .4, q.h); if (t < min || t >= R.t) continue; R.t = t; R.tgt = q; R.e = null; }
+    if (G.boss?.awake) { const b = G.boss.ray(o, d, R.t); if (b && b.t > min && b.t < R.t) { R.t = b.t; R.boss = b; R.e = R.tgt = null; } }
+    R.p = o.clone().addScaledVector(d, R.t); R.list = list; return R;
+  },
+  // direction from a point beside the camera to whatever the crosshair is on
+  aimFrom(from, max = 60) { const c = G.camera, d = V(0, 0, -1).applyQuaternion(c.quaternion), near = c.position.distanceTo(G.player.eye); const R = this.ray(c.position.clone(), d, max, { min: near, mag: G.player.assistMag() }); const t = R.t < near + 1 ? near + 8 : R.t; const q = c.position.clone().addScaledVector(d, t); return { dir: q.clone().sub(from).normalize(), dist: q.distanceTo(from) }; },
+  noise(p, r, src) { for (const e of G.enemies.list) if (dist2(e.pos, p) < r) e.hear(p, src); },
+  explode(p, r, dmg, { self = .35, src = 'boom', quiet, knock = 11, up = 6 } = {}) {
+    if (!quiet) { fx.boom(p, r); sfx('boom', p); } this.noise(p, 38, 'boom');
+    for (const e of [...G.enemies.list]) { const d = Math.hypot(e.pos.x - p.x, e.pos.y + .8 - p.y, e.pos.z - p.z); if (d < r + e.def.r) { const k = clamp(1.15 - d / (r + .5)); const dir = V(e.pos.x - p.x, 0, e.pos.z - p.z).normalize(); e.hurt(dmg * k, { dir, knock: knock * k, up: up * k, src, area: true }); } }
+    for (const q of [...this.targets]) { const d = q.pos.distanceTo(p); if (q.live !== false && d < r + 1) q.hit(dmg, { dir: V(q.pos.x - p.x, .4, q.pos.z - p.z).normalize(), area: true, delay: .12 + d * .04 }); }
+    if (G.boss?.awake) G.boss.area(p, r, dmg); const P = G.player, d = Math.hypot(P.pos.x - p.x, P.pos.y + .8 - p.y, P.pos.z - p.z); if (self && d < r) { const k = 1 - d / (r + 1), dir = V(P.pos.x - p.x, 0, P.pos.z - p.z).normalize(); P.hurt(dmg * self * k, p, { src }); if (!P.spill) { P.vel.addScaledVector(dir, 9 * k); P.vel.y += 7 * k; P.grounded = false; } if (src === 'barrel' && P.vel.y > 5) emit('cite', 'blast'); }
+  },
+  // ------------------------------------------------ projectiles
+  shoot(o) { o.t = 0; o.g ??= 0; o.r ??= .3; o.life ??= 4; if (o.mesh) { G.scene.add(o.mesh); o.mesh.position.copy(o.pos); } pr.push(o); return o; },
+  pr, picks, tethers,
+  updateProjectiles(dt, pdt) {
+    for (const q of pr) {
+      const s = q.mine ? pdt : dt; q.t += s; if (q.t > q.life) { q.end?.(q); q.dead = true; continue; } q.vel.y -= q.g * s; q.step?.(q, s); const st = q.vel.length() * s; if (st < 1e-5) { q.mesh?.position.copy(q.pos); continue; } const d = q.vel.clone().normalize();
+      if (!q.ghost) { const w = phys.ray(q.pos, d, st + q.r * .5); if (w.hit) { q.pos.addScaledVector(d, Math.max(0, w.t - .05)); q.n = w.n; q.dead = q.hit?.(q, 'world', w) !== false; if (!q.dead) continue; } }
+      if (!q.dead) q.pos.addScaledVector(q.vel, s);
+      if (!q.dead && !q.mine) { for (const P of G.co ? G.co.all : [G.player]) { const h = P.crouching ? 1 : 1.7; if (!P.hidden && !(P.dead && G.co) && Math.hypot(P.pos.x - q.pos.x, P.pos.z - q.pos.z) < q.r + .35 && q.pos.y > P.pos.y - q.r && q.pos.y < P.pos.y + h + q.r) { G.co ? G.co.as(P, () => q.hit?.(q, 'player')) : q.hit?.(q, 'player'); q.dead = true; break; } } const D = G.decoy; if (!q.dead && D && q.pos.distanceTo(o1.copy(D.pos).setY(D.pos.y + 1)) < .9 + q.r) { D.hurt(20); q.hit?.(q, 'world', {}); q.dead = true; } }
+      if (!q.dead && q.mine) for (const e of G.enemies.list) if (e.solid && Math.hypot(e.pos.x - q.pos.x, e.pos.z - q.pos.z) < q.r + e.def.r && q.pos.y > e.pos.y - .2 && q.pos.y < e.pos.y + e.def.h + .2) { q.hit?.(q, 'enemy', e); q.dead = true; break; }
+      if (!q.dead && q.mine && G.boss?.awake && G.boss.ray(q.pos, d, st + .6)) { q.hit?.(q, 'boss'); q.dead = true; }
+      if (q.mesh) { q.mesh.position.copy(q.pos); if (q.spin) q.mesh.rotation.x += q.spin * s; }
+    } sweep(pr, q => { if (q.dead && q.mesh) G.scene.remove(q.mesh); return !q.dead; });
+  },
+  // ------------------------------------------------ pickups
+  drop(type, p, n = 1) {
+    kinds.coin ||= b => { b.mat('metal', '#ffd45c', .25).push(0, 0, 0, 0, Math.PI / 2).cyl(.13, .13, .05, 8).pop(); b.mat('plain', '#c98a1c', .1).push(0, 0, .052, 0, Math.PI / 2).cyl(.06, .06, .004, 6).pop(); }; kinds.snack ||= b => { b.mat('cloth', '#ffb878').push(0, -.1, 0).loft([{ y: 0, rx: .15 }, { y: .1, rx: .2 }, { y: .2, rx: .14 }], 8).pop(); b.mat('plain', '#fff4dc', .15).push(0, .05, 0).loft([{ y: 0, rx: .19 }, { y: .1, rx: .14 }, { y: .2, rx: .03 }], 8).pop(); b.mat('plain', '#ef3e4a', .3).push(0, .28, 0).blob(.05, .05, .05, 1, 0, 0).pop(); }; kinds.ammo ||= b => { b.mat('metal', '#5ee6c5', .12).push(0, -.12, 0).box(.32, .22, .22, .95).pop(); b.mat('metal', '#33254f').push(0, .1, 0).box(.34, .05, .24).pop(); b.mat('plain', '#ffc93c', .3).push(0, -.06, .112).box(.12, .1, .01).pop(); };
+    for (let i = 0; i < n; i++) { let q = picks.find(a => a.off && a.type === type); if (!q) { if (picks.length > 70) return; q = { type, m: mesh(kinds[type]), pos: V(), vel: V() }; q.m.userData.st = 1; picks.push(q); G.scene.add(q.m); } q.off = false; q.m.visible = true; q.t = 0; q.pos.copy(p); q.pos.y += .5; q.vel.set(rand(-3, 3), rand(3, 6), rand(-3, 3)); }
+  },
+  updatePicks(dt) { const P = G.player; for (const q of picks) { if (q.off) continue; q.t += dt; const h = phys.ground(q.pos.x, q.pos.z, q.pos.y, .4) + .32; if (q.pos.y > h || q.vel.y > 0) { q.vel.y -= 16 * dt; q.pos.addScaledVector(q.vel, dt); if (q.pos.y < h) { q.pos.y = h; q.vel.set(q.vel.x * .3, q.vel.y < -3 ? -q.vel.y * .35 : 0, q.vel.z * .3); } } const dx = P.pos.x - q.pos.x, dy = P.pos.y + .8 - q.pos.y, dz = P.pos.z - q.pos.z, d = Math.hypot(dx, dy, dz), R = P.has('magnet') ? 8 : 2.8; if (q.t > .45 && d < R && !P.dead) { const k = Math.min(1, dt * (6 + 14 * (1 - d / R))); q.pos.x += dx * k; q.pos.y += dy * k; q.pos.z += dz * k; if (d < .7) { q.off = true; q.m.visible = false; P.collect(q.type); continue; } } if (q.t > 45) { q.off = true; q.m.visible = false; } q.m.position.copy(q.pos); q.m.position.y += Math.sin(G.time * 3 + q.pos.x) * .05; q.m.rotation.y += dt * 3; } },
+  // ------------------------------------------------ red tape: whatever you tape together gets yanked together
+  tapeEnd: null,
+  tape(hit) {
+    const end = hit.e ? { e: hit.e } : hit.tgt?.vel ? { q: hit.tgt } : hit.boss ? { boss: 1, p: hit.p } : { p: hit.p.clone() }; const at = x => x.e ? V(x.e.pos.x, x.e.pos.y + x.e.def.h * .5, x.e.pos.z) : x.q ? V(x.q.pos.x, x.q.pos.y + .5, x.q.pos.z) : x.p; end.at = () => at(end);
+    if (!this.tapeEnd || this.tapeEnd.e?.dead) { this.tapeEnd = end; end.t = 9; sfx('tape', end.at()); G.ui.toast(end.p && !end.boss ? 'One end taped. Shoot something else.' : 'Taped! Now shoot what it should meet.', 1.6); return; }
+    const a = this.tapeEnd; this.tapeEnd = null; if (a.e && a.e === end.e) { a.e.stun(1.5); a.e.hurt(15, { src: 'tape' }); sfx('tape'); return; } sfx('yank', end.at()); tethers.push({ a, b: end, t: 0 }); if (!a.e && !a.q && !end.e && !end.q) emit('cite', 'grapple'); else emit('cite', 'tape');
+  },
+  updateTethers(dt) {
+    if (this.tapeEnd) { this.tapeEnd.t -= dt; if (this.tapeEnd.t < 0 || this.tapeEnd.e?.dead) this.tapeEnd = null; else fx.line(this.tapeEnd.at(), G.player.muzzle, '#ef3e4a', .035, .02, 1, false); }
+    for (const L of tethers) { L.t += dt; const A = L.a.at(), B = L.b.at(), d = B.clone().sub(A), l = d.length(); fx.line(A, B, '#ef3e4a', .07, .02, 1, false); d.normalize(); const mv = (x, s) => { if (x.e) { x.e.vel.copy(d).multiplyScalar(s); x.e.vel.y += 3; x.e.stunT = Math.max(x.e.stunT, .5); x.e.air = true; } else if (x.q) { x.q.vel.copy(d).multiplyScalar(s); x.q.vel.y += 3; x.q.rest = false; } }; const free = !L.a.e && !L.a.q && !L.b.e && !L.b.q;
+      if (free) { const P = G.player, to = B.clone().sub(P.pos).setY(B.y - P.pos.y - .6); if (to.length() < 1.6 || L.t > 1.5) { P.vel.multiplyScalar(.45); P.vel.y = Math.max(P.vel.y, 6); L.dead = true; } else { P.vel.lerp(to.normalize().multiplyScalar(24), .3); P.vel.y += 1; P.grounded = false; if (P.spill) L.dead = true; } fx.line(P.muzzle, B, '#ef3e4a', .06, .02, 1, false); continue; }
+      mv(L.a, 24); mv(L.b, -24); if (l < 1.5 || L.t > 1.6) { L.dead = true; if (l < 2.6) { const m = A.clone().lerp(B, .5); fx.burst(m, 14, { c: ['#ef3e4a', '#ffffff'], sp: 6, sh: SH.star, s0: .3, life: .4 }); fx.text(m, pick(['LAMINATED!', 'FILED TOGETHER!', 'MERGED!', 'BONK!']), 'big red'); sfx('slam', m, .7); fx.shake(.25, m); for (const x of [L.a, L.b]) { if (x.e) x.e.hurt(60, { src: 'tape', dir: V(), knock: 0 }); if (x.q) x.q.hit(60, { dir: V(0, 1, 0) }); if (x.boss) G.boss.damage(70, m); } } } } sweep(tethers, L => !L.dead);
+  },
+};

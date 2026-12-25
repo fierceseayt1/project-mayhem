@@ -1,0 +1,77 @@
+// The tornado: she pedals in circles until the weather gets involved. It drags everybody in, spins them up
+// the funnel, then lets go. They hang in the air long enough to shoot, and land hard. The left stick walks it about while it spins.
+import * as THREE from 'three';
+import { G, V, clamp, lerp, rand, pick, dist2, emit, forward, smooth } from './core.js';
+import { phys } from './physics.js';
+import { fx, SH } from './fx.js';
+import { sfx } from './audio.js';
+import { combat } from './combat.js';
+import { camrig } from './camera.js';
+import { I } from './input.js';
+
+const FALL = .35; // the landing costs this much of their full health and never finishes them off
+const WIND = .55, SPIN = 3.2, FADE = .7, RIDE = 1.9, PULL = 11, GRAB = 3.3, TALL = 10, t1 = V(), t2 = V();
+const wide = y => .75 + 3.9 * Math.pow(clamp(y / TALL, 0, 1.2), 1.35); // funnel radius at a height
+let mesh = null, tw = null, eye = null;
+
+function build() {
+  mesh = new THREE.Group(); const N = 28, geo = new THREE.CylinderGeometry(1, 1, 1, N, 20, true); geo.translate(0, .5, 0);
+  for (const [k, c, o, sp, tw1] of [[1, '#f6e8c4', .8, 1, 5], [.7, '#8f7bb0', .9, 1.7, -3]]) {
+    const m = new THREE.Mesh(geo, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, uniforms: { t: { value: 0 }, g: { value: 0 }, a: { value: 0 }, c: { value: new THREE.Color(c) }, k: { value: k }, o: { value: o }, s: { value: sp }, w: { value: tw1 } },
+      vertexShader: `uniform float t,g,k;varying vec2 u;void main(){u=uv;float y=position.y,r=(.75+3.9*pow(y,1.35))*k*mix(.35,1.,g);vec3 p=vec3(position.x*r,y*${TALL.toFixed(1)}*g,position.z*r);p.x+=sin(y*4.+t*3.1)*.55*y*g;p.z+=cos(y*3.4+t*2.6)*.55*y*g;gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.);}`,
+      fragmentShader: `uniform float t,a,o,s,w;uniform vec3 c;varying vec2 u;void main(){vec2 q=vec2(floor(u.x*56.)/56.,floor(u.y*40.)/40.);float b=fract(q.x*2.+q.y*w-t*1.9*s),n=fract(sin(dot(floor(vec2(fract(q.x+t*.95*s)*14.,q.y*20.)),vec2(12.9,78.2)))*43758.5);float v=step(.42,b)*.75+step(.72,b)*.45;v*=.55+.6*n;float e=smoothstep(1.,.72,u.y)*(.55+.45*smoothstep(0.,.08,u.y));if(v*e<.06)discard;gl_FragColor=vec4(c*(.72+.5*b),v*e*o*a);\n#include <colorspace_fragment>\n}` }));
+    m.frustumCulled = false; m.renderOrder = 4; mesh.add(m);
+  }
+}
+const say = (e, s) => fx.text(e.headPos.clone().setY(e.pos.y + e.def.h + .3), s, 'gold');
+
+export const tornado = {
+  get live() { return tw; },
+  start(P) {
+    this.stop(); if (!mesh) build(); G.scene.add(mesh); const f = forward(P.camYaw, 0, t1), a0 = Math.atan2(-f.x, -f.z); // she starts at the near side of the circle
+    tw = { t: 0, C: P.pos.clone().addScaledVector(f, RIDE * .4), a: a0, caught: new Map(), bossT: 0, n: 0, dir: 1, done: false, out: 0, act: null, wall: 0 }; sfx('tornado'); sfx('squeak'); camrig.cine({ dur: WIND + SPIN + .1, dist: 11.5, h: 3.3, pitch: .1, fov: 72, side: 0 }); fx.text(t2.copy(P.pos).setY(P.pos.y + 2.4), pick(['ROUND AND ROUND!', 'WHEEEEE!', 'I FEEL WEATHER COMING']), 'big gold');
+    tw.act = P.act = { t: 0, dur: WIND + SPIN, safe: 1, lock: 1, hands: 1, tw: 1, step: (a, dt) => this.ride(P, a, dt), end: () => this.release(), pose(a, R, P, T) { // arms out, leaning into it, hair everywhere
+      const k = smooth(0, WIND, a.t), w = Math.sin(T * 11) * .14; R.set('spine', .22 * k, 0, 0).set('chest', .05, -.35 * k).set('head', -.25 * k, -.4 * k, Math.sin(T * 9) * .06).set('shL', -.2, 0, lerp(.9, 1.75, k) + w).set('shR', -.2, 0, -lerp(.9, 1.35, k) + w).set('elL', -.15).set('elR', -.15); if (tw) P.foc.set(tw.C.x - P.pos.x, 0, tw.C.z - P.pos.z).multiplyScalar(k); } };
+  },
+  ride(P, a, dt) { // steer her round the circle; the ordinary physics still decides where she ends up
+    if (!tw) return; const k = smooth(0, WIND, a.t), r = lerp(.7, RIDE, k), w = lerp(4, 7.2, k); tw.a += w * dt; P.aimT = 0; P.lastShot = 99; P.aiming = false; P.sliding = 0; P.crouching = false; P.bal.v = 0; P.bal.b *= Math.exp(-6 * dt); P.bal.grace = Math.max(P.bal.grace, .6);
+    const f = forward(P.camYaw, 0, t1), m = 4.6 * k; tw.C.x += (f.x * I.my - Math.cos(P.camYaw) * I.mx) * m * dt; tw.C.z += (f.z * I.my + Math.sin(P.camYaw) * I.mx) * m * dt;
+    const x = tw.C.x + Math.sin(tw.a) * r - P.pos.x, z = tw.C.z + Math.cos(tw.a) * r - P.pos.z, d = Math.hypot(x, z); if (d > 1.3) { tw.C.x -= x * (1 - 1.3 / d); tw.C.z -= z * (1 - 1.3 / d); } // blocked by a wall: the whole storm shuffles over
+    const v = Math.min(d / Math.max(dt, .008), 17) / (d || 1); P.vel.x = x * v; P.vel.z = z * v; tw.C.y = lerp(tw.C.y, P.pos.y, 1 - Math.exp(-6 * dt)); if (P.grounded && Math.random() < dt * 30) fx.dust(P.pos, 2, '#e8d8b0', 2.2);
+  },
+  // everything that is not her: runs even if her part ends early, so nobody is ever left stuck in the air
+  update(dt) {
+    this.watch(dt); if (!tw) return; const P = G.player, C = tw.C; tw.t += dt; if (!tw.done && P.act !== tw.act) this.release();
+    const grow = smooth(WIND * .4, WIND + .35, tw.t); if (tw.done) tw.out += dt; const fade = 1 - clamp(tw.out / FADE); G.twister = Math.min(1, grow) * fade; mesh.position.copy(C).setY(C.y - .05); for (const m of mesh.children) { const u = m.material.uniforms; u.t.value = tw.t; u.g.value = Math.max(.02, grow * (1 + (1 - fade) * .35)); u.a.value = fade * smooth(WIND * .3, WIND, tw.t); }
+    if (Math.random() < dt * 46 * fade) { const y = rand(.1, TALL * .85) * grow, r = wide(y) * rand(.9, 1.15), a = rand(6.28), v = rand(8, 13); fx.one({ p: t1.set(C.x + Math.sin(a) * r, C.y + y, C.z + Math.cos(a) * r), v: t2.set(Math.cos(a) * v, rand(1, 4), -Math.sin(a) * v), c: pick(['#fff7e2', '#e8d8b0', '#7fbf5a', '#ffeec6']), s0: rand(.08, .16), s1: .05, life: .38, vr: 14, sh: pick([SH.paper, SH.paper, SH.sq, SH.feather]) }); }
+    if (tw.done) { if (tw.out >= FADE) { mesh.removeFromParent(); tw = null; G.twister = 0; } return; }
+    fx.shake(dt * 1.9); const on = smooth(WIND * .6, WIND + .3, tw.t);
+    for (const e of G.enemies.list) {
+      if (e.dead || e.twist) continue; const dx = C.x - e.pos.x, dz = C.z - e.pos.z, d = Math.hypot(dx, dz) || .01; if (d > PULL || Math.abs(e.pos.y - C.y) > 7) continue;
+      const g = on * (e.type === 'bailiff' ? .75 : 1) * lerp(11, 4.5, d / PULL), s = Math.min(d, g * dt); e.pos.x += (dx / d - dz / d * .55) * s; e.pos.z += (dz / d + dx / d * .55) * s; if (e.ghost) e.vel.set((dx / d - dz / d * .55) * g, 0, (dz / d + dx / d * .55) * g); if (d < PULL * .7) e.stun(.35); if (d < GRAB && on > .6 && !e.whizz) this.grab(e, d);
+    }
+    for (const [e, q] of tw.caught) { // up the outside of the funnel, round and round
+      if (e.dead) { e.twist = null; tw.caught.delete(e); continue; } q.t += dt; q.y = Math.min(q.top, q.y + dt * lerp(1.2, 5.2, clamp(q.t / .8))); q.a += dt * q.w; q.r = lerp(q.r, wide(q.y) + .35, 1 - Math.exp(-5 * dt)); e.pos.set(C.x + Math.sin(q.a) * q.r, C.y + q.y + Math.sin(q.t * 5 + q.w) * .25, C.z + Math.cos(q.a) * q.r); e.vel.set(0, 0, 0); e.yaw = q.a + 1.57; e.tilt += dt * q.s; e.rz = Math.sin(q.t * 6) * .5; e.air = true; e.stunT = 1; e.atk = null; e.lastHit = 0; if ((q.say -= dt) < 0) { q.say = rand(1.4, 3); say(e, pick(['AAAAAA', 'PUT ME DOWN', 'I FEEL SICK', 'WHOAAA', 'MY LUNCH!'])); sfx(e.def.voice, e.pos, .5); }
+    }
+    for (const q of combat.targets) if (q.vel && q.live && !q.held && Math.abs(q.pos.y - C.y) < 7) { const dx = q.pos.x - C.x, dz = q.pos.z - C.z, d = Math.hypot(dx, dz) || .01; if (d < 7) { q.rest = false; q.vel.set((dz / d * 9 - dx / d * 4) * on, q.pos.y < C.y + 4 ? 4.5 * on : 0, (-dx / d * 9 - dz / d * 4) * on); q.spin = 7; } }
+    for (const pr of combat.pr) if (!pr.mine && dist2(pr.pos, C) < 6) { pr.vel.multiplyScalar(-1.2); pr.mine = true; }
+    if (G.boss?.awake && dist2(G.boss.pos, C) < 13 && (tw.bossT -= dt) < 0 && on > .9) { tw.bossT = .5; G.boss.damage(26, G.boss.pos.clone().setY(4)); } // a whole building is too heavy to lift
+  },
+  grab(e, d) { e.danceT = 0; e.floating = false; e.inflate = 0; e.pinT = 0; e.atk = null; e.twist = true; e.air = true; e.flung = false; tw.caught.set(e, { t: 0, y: Math.max(0, e.pos.y - tw.C.y), top: rand(3.6, 7.4), a: Math.atan2(e.pos.x - tw.C.x, e.pos.z - tw.C.z), r: d, w: rand(4.6, 6.4), s: rand(4, 8) * (Math.random() < .5 ? -1 : 1), say: rand(.2, .7) }); tw.n++; fx.dust(e.pos, 5); },
+  release() { // up they go
+    if (!tw || tw.done) return; tw.done = true; const P = G.player, n = tw.caught.size, thrown = []; for (const [e, q] of tw.caught) { e.twist = null; if (e.dead) continue; thrown.push(e); e.flung = true; e.air = true; e.stunT = 6; e.spinV = q.s * 1.3; const o = rand(1.5, 3.2), f = rand(5.5, 8); /* mostly ahead of the camera, where you can enjoy it */ e.vel.set(Math.sin(q.a) * o + Math.sin(P.camYaw) * f, rand(15, 18.5), Math.cos(q.a) * o + Math.cos(P.camYaw) * f); fx.burst(e.pos, 5, { c: '#fff7e2', sp: 3, sh: SH.puff, s0: .2, s1: .4, life: .4, o: .7 }); }
+    tw.caught.clear(); for (const q of combat.targets) if (q.vel && q.live && !q.held && dist2(q.pos, tw.C) < 7) q.vel.y = 13; if (P.act === tw.act) P.act = null; P.bal.b = P.bal.v = 0; P.bal.grace = 1.4; P.vel.multiplyScalar(.35); P.inv = Math.max(P.inv, .5);
+    if (P.dead) return; sfx('launch'); fx.ring(tw.C, 6, '#fff3c8', .45, 1.1); fx.dust(tw.C, 14, '#e8d8b0', 6); fx.shake(.6); if (n) { sfx('whistle'); fx.text(t1.copy(P.pos).setY(P.pos.y + 2.6), n > 1 ? `${n} FOR TAKE-OFF!` : 'TAKE-OFF!', 'big red huge'); this.follow(P, thrown);  }
+  },
+  // The camera goes up with them, then lets go just before the first one starts to drop, already aimed where they are.
+  follow(P, list) { if (!list.length) return; const g = G.mods.moon ? 7 : 13, top = Math.min(...list.map(e => e.vel.y)) / g; eye = { list, t: 0, end: clamp(top - .12, .5, 2.4), yaw: P.camYaw, pitch: P.camPitch }; camrig.cine({ dur: eye.end + .1, dist: 6.5, h: 1.8, fov: 76, side: 0 }); },
+  watch(dt) {
+    if (!eye) return; const P = G.player, up = eye.list.filter(e => !e.dead && e.flung); eye.t += dt; if (eye.t >= eye.end || !up.length || P.dead || P.spill) { eye = null; return; }
+    t1.set(0, 0, 0); for (const e of up) t1.add(e.pos); t1.divideScalar(up.length); t1.y += .8; t1.sub(G.camera.position); const k = 1 - Math.exp(-9 * dt), dy = Math.atan2(t1.x, t1.z) - eye.yaw;
+    eye.yaw += Math.atan2(Math.sin(dy), Math.cos(dy)) * k; eye.pitch += (clamp(Math.atan2(t1.y, Math.hypot(t1.x, t1.z)), -.6, 1.15) - eye.pitch) * k; P.camYaw = eye.yaw; P.camPitch = eye.pitch; // her real aim, so nothing jumps when it is handed back
+  },
+  get watching() { return !!eye; },
+  stop() { eye = null; G.twister = 0; if (!tw) return; for (const e of tw.caught.keys()) { e.twist = null; e.air = true; } mesh.removeFromParent(); tw = null; },
+  // the landing: what a very long way down does
+  splat(e) { e.flung = false; e.tilt = e.rz = 0; fx.ring(e.pos, 2.4, '#ffd45c', .35, .7); fx.dust(e.pos, 10, '#e8d8b0', 4.5); fx.burst(t1.copy(e.pos).setY(e.pos.y + .3), 6, { c: '#ffd45c', sp: 4, up: 2, sh: SH.star, s0: .24, life: .6 }); fx.shake(.35, e.pos); sfx('faceplant', e.pos); fx.text(t1.copy(e.pos).setY(e.pos.y + 1.4), pick(['SPLAT!', 'BONK!', 'OUCH!', 'NO REFUNDS', 'GRAVITY!']), 'big red'); e.stunT = 1.3; const n = Math.min(e.hp - 1, e.maxHp * FALL); if (n > 0) e.hurt(n, { src: 'fall', area: 1 }); },
+};

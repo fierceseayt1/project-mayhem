@@ -1,0 +1,1 @@
+document.getElementById('mn-exit').addEventListener('click', () => window.close());

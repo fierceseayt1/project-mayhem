@@ -1,0 +1,24 @@
+// The balance bar, drawn pixel by pixel on a tiny canvas and blown up in whole steps, like the icons and textures.
+const INK = '#241a3a', PAPER = '#fff4dc', RAMP = { mint: ['#b4fbe6', '#5ee6c5', '#35b39c'], sun: ['#ffe99a', '#ffc93c', '#d9901f'], red: ['#ff8f8a', '#ef3e4a', '#a81c34'], vio: ['#c3b6ff', '#8f7bff', '#5f4bc9'], off: ['#4a3a72', '#3a2c5c', '#2f2350'] };
+export const WARN = .42, CRIT = .78; // where yellow and red start, for the bar and for everything else that asks
+const H = 37, TOP = 22, TALL = 11, CY = TOP + 5; // art pixels: room for the exclamation mark, then the bar
+const MARK = ['.kkkkk.', 'kprrrdk', 'kprrrdk', 'kprrrdk', 'kprrrdk', '.krrdk.', '.krrdk.', '..krk..', '..kkk..', '.kprdk.', '.krrdk.', '.kkkkk.'], MC = { k: INK, p: '#ff9a94', r: '#ef3e4a', d: '#b81f36' };
+let cv, x, W = 0, last = '';
+function fit(e) { const w = e.clientWidth; if (!w) return; const s = w < 230 ? 2 : 3, n = Math.floor(w / s) - (Math.floor(w / s) % 2 ? 0 : 1); if (n === W && cv.style.width === n * s + 'px') return; W = cv.width = n; cv.height = H; cv.style.width = n * s + 'px'; cv.style.height = H * s + 'px'; cv.style.marginLeft = -(n * s) / 2 + 'px'; e.style.height = TALL * s + 'px'; cv.style.bottom = -(H - TOP - TALL) * s + 'px'; last = ''; }
+const px = (c, a, b, w = 1, h = 1) => { x.fillStyle = c; x.fillRect(a, b, w, h); };
+function arrow(tip, dir, c) { for (let i = 0; i < 7; i++) px(INK, tip - dir * i, CY - i, 1, i * 2 + 1); for (let i = 2; i < 6; i++) px(c, tip - dir * i, CY - i + 2, 1, i * 2 - 3); }
+// b: -1..1, k: how far through getting up, lv: ok / warn / crit / down
+export function drawBalance(e, b, k, lv, time) {
+  if (!cv) { cv = document.createElement('canvas'); x = cv.getContext('2d'); e.prepend(cv); new ResizeObserver(() => fit(e)).observe(e); fit(e); } if (!W) { fit(e); if (!W) return; }
+  const L = 8, R = W - 9, cx = (W - 1) / 2, half = cx - L - 1, p = Math.max(-1, Math.min(1, b)), at = Math.round(cx + p * (half - 3)), turn = Math.round(p * 18), calm = matchMedia('(prefers-reduced-motion:reduce)').matches, f = lv === 'ok' || lv === 'down' || calm ? 0 : Math.floor(time * (lv === 'crit' ? 9 : 4)) % 2, fill = Math.round(k * (R - L - 1));
+  const key = [W, at, turn, lv, p < 0, f, lv === 'down' ? fill : 0].join(); if (key === last) return; last = key; x.clearRect(0, 0, W, H);
+  const rim = lv === 'crit' ? (f ? '#ff8f8a' : '#ef3e4a') : lv === 'warn' ? '#ffc93c' : INK; px(rim, L + 1, TOP - 1, R - L - 1, 1); px(rim, L + 1, TOP + TALL, R - L - 1, 1); px(rim, L - 1, TOP + 1, 1, TALL - 2); px(rim, R + 1, TOP + 1, 1, TALL - 2); px(rim, L, TOP, 1, 1); px(rim, R, TOP, 1, 1); px(rim, L, TOP + TALL - 1, 1, 1); px(rim, R, TOP + TALL - 1, 1, 1);
+  px(INK, L, TOP + 1, R - L + 1, TALL - 2); px(INK, L + 1, TOP, R - L - 1, TALL);
+  for (let i = L + 1; i < R; i++) { const d = Math.abs(i - cx) / (half - 3), dither = (o, j) => (i + j) % 2 ? o : 0;
+    for (let j = 0; j < TALL - 2; j++) { const q = d + dither(.03, j), z = lv === 'down' ? (i - L - 1 < fill ? 'vio' : 'off') : q > CRIT ? 'red' : q > WARN ? 'sun' : 'mint'; let s = j === 0 ? 0 : j > 7 || (j === 7 && (i & 1)) ? 2 : 1; if (z === 'red' && s === 1 && ((i - cx) * Math.sign(i - cx) + j) % 6 < 3) s = 2; px(RAMP[z][s], i, TOP + 1 + j); } }
+  if (lv === 'down') return;
+  px(INK, cx, TOP + 1, 1, TALL - 2); px(INK, cx - 1, TOP + 1, 3, 1); px(INK, cx - 1, TOP + TALL - 2, 3, 1);
+  if (lv !== 'ok') { const c = lv === 'crit' ? '#ffc93c' : PAPER; if (p > 0) arrow(f, -1, c); else arrow(W - 1 - f, 1, c); }
+  const A = turn * Math.PI / 8; for (let j = -8; j <= 8; j++) for (let i = -8; i <= 8; i++) { const d = Math.hypot(i, j); if (d > 8.3) continue; const w = Math.floor(((Math.atan2(j, i) + A) / (Math.PI / 4) % 8 + 8) % 8); px(d > 7.2 ? (lv === 'crit' ? '#ef3e4a' : PAPER) : d > 5.3 ? INK : d > 4.3 ? '#ffc93c' : d < 1.5 ? INK : w % 2 ? '#cdbfe0' : PAPER, at + i, CY + j); } // the wheel turns as it rolls along
+  if (lv === 'crit') { const top = CY - 9 - MARK.length - 1 - f * 2 + 1, l = Math.max(1, Math.min(W - 8, at - 3)); for (const [c, o] of [[1, 1], [0, 0]]) MARK.forEach((r, j) => [...r].forEach((q, i) => { if (q === '.') return; if (c) { px(PAPER, l + i - 1, top + j, 3, 1); px(PAPER, l + i, top + j - 1, 1, 3); } else px(MC[q], l + i, top + j); })); }
+}

@@ -1,0 +1,181 @@
+// The unicycle: balance physics, falling off, and the undignified business of getting back on.
+import * as THREE from 'three';
+import { G, V, clamp, damp, dampA, lerp, rand, pick, smooth, wrapA, emit } from './core.js';
+import { phys } from './physics.js';
+import { fx, SH } from './fx.js';
+import { sfx } from './audio.js';
+import { I } from './input.js';
+import { camrig } from './camera.js';
+import { save } from './save.js';
+const UP = V(0, 1, 0), t1 = V(), t2 = V(), ax = V(), qa = new THREE.Quaternion(), qb = new THREE.Quaternion(), qc = new THREE.Quaternion(), eu = new THREE.Euler();
+export const right = (yaw, o = V()) => o.set(-Math.cos(yaw), 0, Math.sin(yaw));
+
+// ---------------------------------------------------------------- BALANCE
+// b: lean from -1 (falling left) to +1 (falling right), always relative to the screen, so pushing right leans you right.
+// It is an inverted pendulum: it tips faster the further it leans, and the player's own left/right input is the only cure.
+const DAMPING = 5, PUSH = 8.5, SAME = 3, SWAY = .34; // SWAY: how hard riding forward or back rocks you
+export const newBalance = () => ({ b: 0, v: 0, drift: 0, dT: 0, grace: 2.4, x: 0, sway: 1, sT: 0, turn: 0, yaw: null, hard: 1, dir: null, tick: 0 });
+export function nudge(P, x) { // a shove from recoil, hits or bad landings; never enough on its own to knock you off
+  const B = P.bal; if (!P.ride || P.spill || B.grace > 1.2) return; const room = .88 - B.b * Math.sign(x) - B.v * Math.sign(x) / DAMPING; B.v += Math.sign(x) * clamp(Math.abs(x) * .7, 0, Math.max(0, room)) * DAMPING;
+}
+export function stepBalance(P, dt, mx) {
+  const B = P.bal, still = P.hidden || P.seat || P.inCannon || P.flying || P.act?.safe || P.act?.lock || camrig.shot || G.mode !== 'play' || P.sliding; B.yaw = B.yaw === null ? P.camYaw : dampA(B.yaw, P.camYaw, 14, dt);
+  if (still) { B.b = damp(B.b, 0, 5, dt); B.v = 0; B.x = 0; B.grace = Math.max(B.grace, 1.1); return; }
+  B.grace = Math.max(0, B.grace - dt); const k = 1 - smooth(0, 1.5, B.grace), s = P.speed, R = right(P.camYaw, t1), vr = clamp((P.vel.x * R.x + P.vel.z * R.z) / 6.4, -1, 1);
+  // how fast the direction of travel swings, in radians a second
+  let w = 0; if (s > 2) { const d = Math.atan2(P.vel.x, P.vel.z); if (B.dir !== null) w = clamp(wrapA(d - B.dir) / Math.max(dt, .004), -5, 5); B.dir = d; } else B.dir = null; B.turn = damp(B.turn, w, 8, dt);
+  let hard = .52 + clamp(s / 13.5) * .58 + clamp(Math.abs(B.turn) / 5) * .3; if (G.surface === 'wood') hard *= 1.16; else if (G.surface === 'water') hard *= 1.2; else if (G.surface === 'stone') hard *= 1.04; if (G.mods.soap) hard *= 1.3; if (P.stuck > 0) hard *= 1.2; if (P.carry) hard *= 1.12; hard *= 1 + Math.min(.16, P.hats.length * .02); if (P.crouching) hard *= .55; if (G.slow < 1) hard *= .45; if (!P.grounded) hard *= .2; const help = save.diff.bal * (P.hero?.bal || 1); hard *= help; B.hard = hard;
+  // the ground, the wind and a lifetime of poor decisions
+  B.dT -= dt; if (B.dT <= 0) { B.dT = rand(1.7, 3.4); B.drift = rand(.55, 1) * (Math.random() < .5 ? -1 : 1); if (P.grounded && G.surface === 'wood') B.v += rand(-.3, .3) * k; }
+  const n = phys.normal(P.pos.x, P.pos.z, t2), slope = P.grounded && !phys.lastCol ? clamp(n.x * R.x + n.z * R.z, -.35, .35) * 2.6 : 0, swing = clamp(B.turn * Math.min(s, 10.5) * .03, -.9, .9);
+  // pedalling forward or backward rocks you side to side: slower than steering sideways, but never still
+  const vf = clamp(Math.abs(P.vel.x * Math.sin(P.camYaw) + P.vel.z * Math.cos(P.camYaw)) / 6.4, 0, 1.25); B.sT -= dt; if (B.sT <= 0) { B.sT = rand(1.3, 2.2); B.sway = Math.abs(B.b) > .3 ? Math.sign(B.b) : -B.sway; }
+  // a thumb pushing up is never perfectly straight, so ignore more sideways stick while riding forward
+  const dz = .12 + .16 * clamp(I.my), raw = Math.abs(mx) < dz ? 0 : (mx - Math.sign(mx) * dz) / (1 - dz); B.x = damp(B.x, raw, 26, dt); const steps = Math.max(1, Math.ceil(dt / .009)), h = dt / steps;
+  for (let i = 0; i < steps; i++) {
+    const carve = vr * B.b > 0 ? 1 - .58 * Math.min(1, Math.abs(vr) * 1.3) : 1; // leaning into the way you travel holds you up
+    const fix = B.x * B.b < 0 || Math.abs(B.b) < .02, hold = vr * B.x > 0 ? 1 - .9 * Math.min(1, Math.abs(vr) * 1.3) : 1; const push = B.x * (fix ? PUSH : SAME * hold);
+    B.v += ((3.3 * hard * carve * B.b + .55 * hard * B.drift + SWAY * hard * vf * B.sway + (slope + swing) * Math.min(1, help)) * k + push - DAMPING * B.v) * h; B.b += B.v * h;
+  }
+  // creaks get quicker as things get worse
+  const a = Math.abs(B.b); if (a > .42) { B.tick -= dt; if (B.tick <= 0) { B.tick = lerp(.5, .13, smooth(.42, 1, a)); sfx(a > .78 ? 'teeter' : 'creak', null, .35 + a * .6); } } else B.tick = 0;
+  if (a >= 1) { if (P.grounded) startSpill(P, Math.sign(B.b)); else { B.b = Math.sign(B.b); B.v = 0; } }
+}
+
+// ---------------------------------------------------------------- PLACEMENT while riding: rider and cycle tilt as one body
+export function leanAngle(P) { const B = P.bal, a = Math.abs(B.b), T = G.rt; return B.b * .34 + Math.sign(B.b) * a * a * .16 + Math.sin(T * 13) * .075 * a * a * a + Math.sin(T * 7.1) * .03 * a + Math.sin(T * 2.7) * .022 + (P.carveLean || 0) + (P.airLean || 0); }
+export function placeRider(P, dt) {
+  const r = P.ride, m = r.model, B = P.bal, yaw = B.yaw ?? P.camYaw, raise = m.seat - .93; let th = leanAngle(P); if (P.sliding) { P.skid = damp(P.skid || 0, 1, 12, dt); } else P.skid = damp(P.skid || 0, 0, 9, dt); th *= 1 - P.skid;
+  qa.setFromAxisAngle(ax.crossVectors(UP, right(yaw, t1)).normalize(), th); // roll toward screen left/right
+  qb.setFromAxisAngle(right(r.yaw, t1), -P.lean.x); qa.multiply(qb); if (P.skid > .002) { const d = driftDir(P, k1); qb.setFromAxisAngle(t1.crossVectors(UP, d).normalize(), (leanOf(P) - driftSlope(P, d, dt)) * P.skid); qa.premultiply(qb); } else P.skidA = null; const flip = P.roll ? qc.setFromAxisAngle(right(P.yaw, t1), -P.roll) : qc.identity();
+  const at = (y, o) => { o.set(0, y - .9, 0).applyQuaternion(flip); o.y += .9; return o.applyQuaternion(qa).add(P.pos); }; P.group.position.copy(at(raise + r.bob, t2)); m.position.copy(at(0, t2)); qa.multiply(flip);
+  P.group.quaternion.copy(qa).multiply(qb.setFromAxisAngle(UP, P.yaw + P.spin)); m.quaternion.copy(qa).multiply(qb.setFromAxisAngle(UP, r.yaw + P.spin)); r.roll += r.sp * dt / m.R; m.wheel.rotation.x = r.roll;
+}
+// Riding pose: counter-leaning torso, hips thrown toward the input, a free arm that panics on your behalf
+export function poseRide(P, R, dt, T, engaged) {
+  const B = P.bal, a = Math.abs(B.b), s = P.speed, th = leanAngle(P), d = (B.yaw ?? P.camYaw) - P.yaw, sn = Math.sin(d), cs = Math.cos(d), r = P.ride, tuck = P.crouching ? 1 : 0, panic = smooth(.45, 1, a);
+  r.bob = Math.abs(Math.sin(r.roll)) * .02 * clamp(s / 5); const both = (n, v, x0 = 0, y0 = 0) => R.set(n, x0 + v * sn, y0, v * cs); const shake = Math.sin(T * 17) * .1 * panic;
+  both('hips', -th * .25 + B.x * .07, .02); both('spine', -th * .75 + B.x * .1 + shake, .1 + s * .018 + tuck * .62); both('chest', -th * .5 + shake, .05 + tuck * .4 + Math.sin(r.roll * 2) * .02 * clamp(s / 5), Math.sin(r.roll) * .05 * clamp(s / 6)); both('head', th * .3, -tuck * .7);
+  R.set('thL', -1).set('knL', 1).set('thR', -1).set('knR', 1); const w = Math.sin(T * (6 + panic * 15)), up = B.b * .55; R.set('shL', -.25 + w * .25 * panic, 0, 1.15 + up + w * (.1 + .75 * panic)).set('elL', -.35 - .3 * panic); if (!engaged) R.set('shR', -.3 - w * .25 * panic, 0, -1.1 + up - w * .7 * panic).set('elR', -.35 - .3 * panic);
+}
+export function feet(P, m, wt = 1) { m.updateMatrixWorld(true); const f = V(Math.sin(P.yaw), .35, Math.cos(P.yaw)), flip = Math.cos(P.yaw - (P.ride?.yaw ?? P.yaw)) < 0 ? -1 : 1; for (const s of [-1, 1]) { const S = s > 0 ? 'L' : 'R'; if ((P.act?.kick && S === 'R')) continue; t1.set(s * flip * .15, s * flip * .15 + .07, 0); m.wheel.localToWorld(t1); if (wt < 1) t1.lerp(P.rig.pos('ft' + S, t2), 1 - wt); P.rig.ik('th' + S, 'kn' + S, t1, f, .42, .42); } }
+
+// ---------------------------------------------------------------- DRIFTING: one pose for each way she can go
+// side: laid over, low foot skimming, low palm down. front: limbo, wheel first, a palm trailing behind and one leg out ahead.
+// back: whipped round to slide backwards in a crouch, a hand planted in front and the far leg stuck out as a stabiliser.
+const LEAN = { side: 1.06, front: 1.08, back: 1.04 }, LOADED = { side: .68, front: .8, back: .3 }, k1 = V(), k2 = V(), k3 = V(), DOWN = V(0, -1, 0);
+// arms full of barrel: she sits up more, so that it stays off the ground
+const leanOf = P => { const d = P.drift || 'side'; return LEAN[d] * (P.carry ? P.carry.bulky ? LOADED[d] : d === 'back' ? .72 : 1 : 1); };
+export function startDrift(P) {
+  const sp = P.speed || 1, c = Math.cos(P.camYaw), s = Math.sin(P.camYaw), x = (-P.vel.x * c + P.vel.z * s) / sp + I.mx * .9, y = (P.vel.x * s + P.vel.z * c) / sp + I.my * .9; // which way on screen: mostly where she is already going, partly the stick
+  P.drift = Math.abs(x) > Math.abs(y) * .75 ? 'side' : y > 0 ? 'front' : 'back'; const lean = Math.sign(P.bal.b) || 1; P.skidSide = P.drift === 'side' ? Math.sign(x) || 1 : lean;
+  P.skidB = P.drift === 'side' ? -P.skidSide : I.mx > .15 ? -1 : 1; P.lowS = 0; P.skidA = null; // which hand goes down: +1 left, -1 right
+}
+const leftOf = (P, o) => o.set(Math.cos(P.ride.yaw), 0, -Math.sin(P.ride.yaw)).multiplyScalar(P.skidB || 1), aheadOf = (P, o) => o.set(Math.sin(P.ride.yaw), 0, Math.cos(P.ride.yaw));
+function driftDir(P, o) { // the way the whole outfit topples
+  if (P.drift === 'front') return aheadOf(P, o).negate(); leftOf(P, o); return P.drift === 'back' ? o.multiplyScalar(.28).addScaledVector(aheadOf(P, k3), .96).normalize() : o;
+}
+export function driftPitch(P) { // keeps the gun level while she is not, whichever way she is twisted
+  if (P.drift === 'back') return -.98 * P.skid; const D = driftDir(P, k1), f = D.x * Math.sin(P.yaw) + D.z * Math.cos(P.yaw); return -(leanOf(P) - (P.skidA || 0)) * f * P.skid;
+}
+function driftSlope(P, d, dt) { // lean less into a rising bank and further over a falling one, so she stays the same height off the ground
+  let a = -9; for (const q of [.55, .9, 1.25]) a = Math.max(a, Math.atan2(phys.ground(P.pos.x + d.x * q, P.pos.z + d.z * q, P.pos.y + .5, .5) - P.pos.y, q));
+  a = clamp(a, -.28, .9); return P.skidA = P.skidA == null ? a : damp(P.skidA, a, 14, dt);
+}
+const lowSide = P => { const d = Math.cos(P.yaw - P.ride.yaw) * (P.skidB || 1); if (Math.abs(d) > .3) P.lowS = Math.sign(d); else P.lowS ||= P.skidB || 1; return P.lowS; }; // she may be twisted round to shoot
+export function driftBody(P, R) {
+  const w = P.skid * (P.carry?.bulky ? (P.drift === 'front' ? .7 : .35) : 1), q = lowSide(P), T = G.rt, mix = (n, x, y, z) => { const t = R.tgt[n]; t.x += (x - t.x) * w; t.y += (y - t.y) * w; t.z += (z - t.z) * w; }, hi = q > 0 ? 'R' : 'L', lo = q > 0 ? 'L' : 'R', sway = Math.sin(T * 9) * .12, j = Math.sin(T * 23) * .03;
+  if (P.drift === 'front') { // flat on her back in mid-air, chin up to see where she is going
+    mix('hips', -.06, 0, 0); mix('spine', -.26, q * .1, -q * .08); mix('chest', -.2, q * .3, -q * .1); mix('head', .85 + j, -q * .2, 0); mix('sh' + lo, .6, 0, q * .5); mix('el' + lo, -.1, 0, 0); mix('sh' + hi, -1.5 + sway, 0, -q * 1.1); mix('el' + hi, -.3, 0, 0);
+  } else if (P.drift === 'back') { // folded low over the planted hand, other arm thrown up behind
+    mix('hips', .2, 0, 0); mix('spine', .56, q * .1, -q * .14); mix('chest', .32, q * .3, -q * .14); mix('head', -1.3, -q * .1, q * .15 + j); mix('neck', -.35, 0, 0); mix('sh' + lo, -.7, 0, q * .35); mix('el' + lo, -.15, 0, 0); mix('sh' + hi, 1.0, 0, -q * 1.35 + sway); mix('el' + hi, -.15, 0, 0);
+  } else { // chest down over the low hand, eyes level with the horizon
+    // twisted round to shoot, the way down may be in front of her or behind her rather than beside her
+    const D = driftDir(P, k1), f = D.x * Math.sin(P.yaw) + D.z * Math.cos(P.yaw), l = Math.abs(D.x * Math.cos(P.yaw) - D.z * Math.sin(P.yaw)), b = f < 0 ? 1 + f : 1;
+    const see = clamp(wrapA(P.camYaw - P.yaw), -1.6, 1.6); mix('hips', .16 * b, 0, 0); mix('spine', .36 * b + f * .5, q * .12 + see * .14, -q * .17 * l); mix('chest', .2 * b + f * .4, q * .2 + see * .22, -q * .2 * l); mix('head', -.45 * b - f * .6, q * .1, q * .62 + j); mix('sh' + lo, -.35, 0, q * .5); mix('el' + lo, -.15, 0, 0); mix('sh' + hi, -.5, 0, -q * 1.75 + sway); mix('el' + hi, -.35, 0, 0);
+  }
+}
+// where the free foot and the palm go, in metres [ahead, towards the low side], and which way knee, elbow and fingers point [ahead, side, up]
+const REACH = {
+  side: { leg: 1, foot: [.5, .1], knee: [.35, .5, 1], palm: [.1, .16], elbow: [-.8, .7, .5], fingers: [-.65, .75] },
+  front: { leg: -1, foot: [.68, -.42], knee: [.1, -.35, 1], palm: [-.14, .2], elbow: [-.5, .9, .2], fingers: [-.9, .4] },
+  back: { leg: -1, foot: [.12, -.68], knee: [.5, -.2, 1], palm: [.16, .12], elbow: [-.6, 1, .3], fingers: [.95, .3] },
+};
+export function driftLimbs(P, dt) {
+  const w = P.skid || 0; P.palm = damp(P.palm || 0, P.sliding && P.grounded ? 1 : 0, P.sliding ? 16 : 10, dt); if (w < .05 && P.palm < .03) return; const k = P.palm * smooth(.1, .75, w); if (k < .02) return;
+  const R = P.rig, q = lowSide(P), S = q > 0 ? 'L' : 'R', E = REACH[P.drift || 'side'], F = E.leg > 0 ? S : S === 'L' ? 'R' : 'L', side = leftOf(P, V()), fw = aheadOf(P, V()), gr = (p, o) => Math.max(phys.ground(p.x, p.z, P.pos.y + .5, .35), phys.water - .4) + o, dir = a => V(0, a[2] || 0, 0).addScaledVector(fw, a[0]).addScaledVector(side, a[1]);
+  // the free foot: sole just off the ground, knee up
+  const f = R.pos('th' + F, V()).addScaledVector(fw, E.foot[0]).addScaledVector(side, E.foot[1]); f.y = gr(f, .1); k2.copy(R.pos('ft' + F, k3)).lerp(f, k); k2.y = Math.max(k2.y, gr(k2, .1)); R.ik('th' + F, 'kn' + F, k2.clone(), dir(E.knee), R.s.th, R.s.sh); R.b['ft' + F].rotation.set((P.drift === 'back' ? -.1 : -.35) * k, 0, 0); P.group.updateMatrixWorld(true);
+  { const O = F === 'L' ? 'R' : 'L', o = R.pos('ft' + O, V()), y = gr(o, .1); if (o.y < y) { o.y = lerp(o.y, y, k); R.ik('th' + O, 'kn' + O, o, dir([.4, 0, 1]), R.s.th, R.s.sh); P.group.updateMatrixWorld(true); } } // and the one on the pedal never digs in
+  if (P.drift !== 'side' && k > .8 && P.speed > 4 && Math.random() < dt * 14) fx.dust(R.pos('ft' + F, k3).clone(), 1, '#e8d8b0', 1);
+  if (P.carry || P.act?.hands) return;
+  // the other hand takes the gun if this one was holding it
+  if (S === 'R' && P.gunRoot?.visible && P.gm) { const i = P.gm.info, at = P.gunRoot.localToWorld(k2.copy(i.R)), now = R.pos('haL', V()); R.ik('shL', 'elL', now.lerp(at, k), V(0, -1, 0).addScaledVector(side, .4), R.s.ua, R.s.fa + .05); }
+  // the palm: flat, fingers dragging behind
+  const sh = R.pos('sh' + S, V()), hd = sh.clone().addScaledVector(fw, E.palm[0]).addScaledVector(side, E.palm[1]), y = gr(hd, .045); hd.y = y; const L = R.s.ua + R.s.fa - .01, dy = sh.y - y, reach = Math.sqrt(Math.max(.0004, L * L - dy * dy)), out = k2.set(hd.x - sh.x, 0, hd.z - sh.z), ol = out.length(); if (ol > reach) { hd.x = sh.x + out.x / ol * reach; hd.z = sh.z + out.z / ol * reach; }
+  R.ik('sh' + S, 'el' + S, R.pos('ha' + S, k3).clone().lerp(hd, k), dir(E.elbow), R.s.ua, R.s.fa); P.group.updateMatrixWorld(true);
+  const el = R.b['el' + S], wr = R.pos('ha' + S, V()), flat = dir(E.fingers).normalize().setY(-clamp((wr.y - gr(wr, .035)) / .11, .04, 1.6)).normalize(); el.getWorldQuaternion(qc).invert(); qb.setFromUnitVectors(DOWN, flat.applyQuaternion(qc)); R.b['ha' + S].quaternion.identity().slerp(qb, k);
+  if (k > .8 && P.speed > 4 && Math.random() < dt * 12) { R.pos('ha' + S, k3); k3.y = gr(k3, .05); fx.dust(k3.clone(), 1, '#e8d8b0', 1); if (Math.random() < .3) fx.sparks(k3.clone(), 1); }
+}
+
+// Whatever the rest of her is doing, she watches the way ahead: neck and head share the turn so neither has to do it all.
+const EU = new THREE.Euler(), hq = new THREE.Quaternion(), hw = new THREE.Quaternion(), hi0 = new THREE.Quaternion(), hs = new THREE.Quaternion();
+export function driftHead(P) {
+  const k = smooth(.04, .55, P.skid || 0); if (k <= 0 || P.act) return; const R = P.rig, N = R.b.neck, H = R.b.head; P.group.updateMatrixWorld(true);
+  hw.setFromEuler(EU.set(clamp(-P.camPitch * .5, -.4, .4), P.camYaw, (P.drift === 'side' ? (P.skidB || 1) * -.12 : 0) + Math.sin(G.rt * 23) * .015, 'YXZ')); // level, facing where the camera faces
+  N.parent.getWorldQuaternion(hq).invert().multiply(hw); if (hq.w < 0) hq.set(-hq.x, -hq.y, -hq.z, -hq.w); const a = 2 * Math.acos(Math.min(1, hq.w)), max = 2.12; if (a > max) hq.copy(hs.identity().slerp(hq, max / a));
+  hs.identity().slerp(hq, .42); N.quaternion.slerp(hs, k); hi0.copy(hs).invert().multiply(hq); H.quaternion.slerp(hi0, k); P.group.updateMatrixWorld(true);
+}
+
+// ---------------------------------------------------------------- FALLING OFF
+const FLY = .62, LIE = 1.05, REC = 3; // seconds: airborne, then face down, then three seconds of recovery
+const E = { up: .5, see: .85, walk: 1.45, pick: 1.9, set: 2.2, mount: 2.6 };
+const STAGE = [[.5, 'Getting up'], [.85, 'Noticing unicycle'], [1.45, 'Stomping over'], [1.9, 'Picking it up'], [2.2, 'Lining it up'], [2.6, 'Climbing on'], [9, 'Nobody saw that']];
+const rideY = (x, z, y) => Math.max(phys.ground(x, z, y + .6, .6), phys.water - 1.1);
+const gy = (x, z, y) => Math.max(phys.ground(x, z, y + .6, .6), phys.water - .35);
+// a clear bit of ground near `from`, trying the preferred direction first
+function spot(from, yaw, dist, r = .36) {
+  for (const d of [dist, dist * .75, dist * .5]) for (const a of [0, .45, -.45, .9, -.9, 1.4, -1.4, 2, -2, 2.6, -2.6, 3.14]) { const x = from.x + Math.sin(yaw + a) * d, z = from.z + Math.cos(yaw + a) * d, y = gy(x, z, from.y); if (phys.out(x, z) || Math.abs(y - from.y) > .9 || phys.normal(x, z, t1).y < .72) continue; if (G.arena && Math.hypot(x - G.arena.x, z - G.arena.z) > G.arena.r - .4) continue; const p = V(x, y, z), q = p.clone(); if (phys.push(q, r, 1, .4)) continue; if (!phys.clear(V(from.x, from.y + .6, from.z), V(x, y + .6, z))) continue; return p; } return null;
+}
+export function startSpill(P, side = 1, { crash } = {}) {
+  if (P.spill || P.dead || !P.ride || G.mode !== 'play') return false; const c = P.ride, B = P.bal, from = P.pos.clone(), R = right(B.yaw ?? P.camYaw).multiplyScalar(side), sp = P.speed, dir = crash ? V(-P.vel.x, 0, -P.vel.z).normalize().addScaledVector(R, .4) : R.clone().addScaledVector(V(P.vel.x, 0, P.vel.z), .11); const yaw = Math.atan2(dir.x, dir.z);
+  from.y = gy(from.x, from.z, from.y); const L = spot(from, yaw, clamp(.75 + sp * .11, .8, 1.8)) || from.clone(); let lay = yaw; for (const a of [0, .6, -.6, 1.2, -1.2, 1.9, -1.9, 2.6, -2.6]) { const q = yaw + a; if (!phys.ray(t1.set(L.x, L.y + .35, L.z), t2.set(Math.sin(q), 0, Math.cos(q)), 1.95, false).hit) { lay = q; break; } }
+  const C = spot(L, lay + 2.3 * (Math.random() < .5 ? 1 : -1), 1.5, .3) || L.clone().addScaledVector(t1.set(Math.sin(lay + 2.6), 0, Math.cos(lay + 2.6)), .7); C.y = gy(C.x, C.z, L.y); const head = gy(L.x + Math.sin(lay) * 1.4, L.z + Math.cos(lay) * 1.4, L.y + .3), flat = 1.52 - clamp(Math.atan2(head - L.y, 1.4), -.5, .7);
+  if (P.carry) G.absurd.drop(); Object.assign(P, { ride: null, cyc: c, seat: null, act: null, sliding: 0, dodge: 0, crouching: false, aiming: false, sprinting: false, reloadT: 0, swapT: 0, roll: 0, flip: 0, spin: 0, skid: 0, aimT: 0, holster: true }); if (P.pending) P.mount(P.pending);
+  P.vel.set(0, 0, 0); P.spill = { t: 0, fy: P.pos.y, side, crash, from, L, C, lay, flat, th0: Math.abs(leanAngle(P)), ax0: Math.atan2(R.x, R.z), yaw0: P.yaw, cyaw: c.yaw, cq: c.model.quaternion.clone(), spin: Math.max(6, sp / c.model.R), hit: false, stage: -1, ph: 0 }; c.free = 0; c.lie = 0;
+  sfx('whistle'); fx.text(t1.copy(P.pos).setY(P.pos.y + 2.3), crash ? pick(['CRUNCH', 'WALL!', 'PARKED IT']) : pick(['WHOA!', 'NOPE', 'NOT AGAIN', 'WOBBLE!!']), 'big red'); emit('cite', crash ? 'crash' : 'spill'); return true;
+}
+function impact(P, S) { // lands face first: costs nothing but dignity
+  S.hit = true; sfx('faceplant', P.pos); fx.shake(.55); const p = t1.set(S.L.x + Math.sin(S.lay) * 1.1, S.L.y + .1, S.L.z + Math.cos(S.lay) * 1.1).clone(); fx.dust(p, 7, '#e8d8b0', 3.6); fx.papers(p, 7, 4); fx.burst(p.clone().setY(p.y + .4), 6, { c: '#ffd45c', sp: 3, up: 2, sh: SH.star, s0: .26, life: .7 });
+  if (navigator.vibrate && I.touch) try { navigator.vibrate(40); } catch { }
+}
+export function shiftSpill(P, to) { const S = P.spill, d = to.clone().sub(P.pos); for (const k of ['from', 'L', 'C']) { S[k].x += d.x; S[k].z += d.z; S[k].y = gy(S[k].x, S[k].z, to.y + .5); } P.pos.copy(to); P.pos.y = S.L.y; }
+const ease = x => x * x * (3 - 2 * x), seg = (r, a, b) => ease(clamp((r - a) / (b - a)));
+export function stepSpill(P, dt) {
+  const S = P.spill, c = P.cyc; S.t += dt; P.vel.set(0, 0, 0); P.speed = 0; P.grounded = true; P.sprinting = P.aiming = false; const r = S.t - LIE, k = clamp(S.t / FLY); if (!S.hit && S.t >= FLY) { impact(P, S); if (P.dead) return; }
+  const D = t1.copy(S.C).sub(S.L).setY(0), dl = D.length() || 1; D.divideScalar(dl); S.W ||= V(); S.W.copy(S.C).addScaledVector(D, -Math.min(.52, dl * .6)); const p = P.pos, y0 = p.y;
+  if (r < E.see) { p.lerpVectors(S.from, S.L, k); p.y = Math.max(lerp(S.fy, S.L.y, k) + Math.sin(k * Math.PI) * .55, k < .4 ? S.fy : gy(p.x, p.z, Math.max(S.from.y, S.L.y))); } else if (r < E.set) p.lerpVectors(S.L, S.W, seg(r, E.see, E.walk)); else p.lerpVectors(S.W, S.C, seg(r, E.set, E.mount - .05)); if (r >= E.see) p.y = lerp(gy(p.x, p.z, Math.max(S.L.y, S.C.y)), rideY(p.x, p.z, S.C.y), seg(r, E.set, E.mount));
+  const st = r < 0 ? -1 : STAGE.findIndex(q => r < q[0]); if (st !== S.stage) { S.stage = st; const h = t2.copy(p).setY(p.y + 2.2); if (st === 0) sfx('huffy', p); if (st === 1) { sfx('grumble', p); fx.text(h, pick(['I MEANT TO DO THAT', 'WHO PUT THE GROUND THERE', 'NOBODY SAW THAT', 'HMPH.', 'STUPID WHEEL']), 'gold'); } if (st === 3) sfx('creak', p); if (st === 4) { sfx('swap', p); sfx('squeak', p); S.spin = 9; } if (st === 5) sfx('jump', p); if (st === 6) { P.ride = c; c.yaw = S.cyaw; c.sp = 0; P.yaw = S.cyaw; P.bal = newBalance(); P.bal.yaw = P.camYaw; sfx('squeak', p); fx.dust(p, 4); } }
+  if (r > E.see && r < E.walk) { const o = S.ph; S.ph += dt * 10.5; if (Math.floor(o / Math.PI) !== Math.floor(S.ph / Math.PI)) { sfx('step', null, 1); fx.dust(p, 2); } }
+  if (st === 6) { const q = r - E.mount; P.bal.b = S.side * .62 * Math.cos(q * 15) * Math.exp(-q * 5.5); P.bal.v = 0; P.pos.y = rideY(p.x, p.z, S.C.y); }
+  if (r >= REC) { P.spill = null; P.ride = c; P.pos.y = rideY(p.x, p.z, S.C.y); P.bal = newBalance(); P.bal.yaw = P.camYaw; P.bal.b = S.side * .06; sfx('ding', null, .4); }
+}
+export const spillInfo = P => { const S = P.spill, r = S.t - LIE; return { k: clamp(r / REC), label: r < 0 ? 'Falling' : STAGE[Math.max(0, S.stage)][1] }; };
+export function poseSpill(P, dt) {
+  const S = P.spill, r = S.t - LIE, R = P.rig.clear(), T = G.rt, m = P.cyc.model, k = clamp(S.t / FLY), toC = Math.atan2(S.C.x - S.L.x, S.C.z - S.L.z); let th, lift = .13, kk = 20;
+  if (r < 0) { // airborne, then flat
+    const f = k * k, j = Math.sin(T * 24); th = lerp(S.th0, S.flat, f); const b = S.t > FLY ? Math.max(0, Math.sin((S.t - FLY) * 13)) * Math.exp(-(S.t - FLY) * 7) * .3 : 0; lift = lerp(m.seat - .93, .14, k) + b; if (k < 1) R.set('spine', -.25).set('head', -.5, j * .3).set('shL', -2.3 + j * .8, 0, .7).set('shR', -2.3 - j * .8, 0, -.7).set('elL', -.5).set('elR', -.5).set('thL', -.7 - j * .5, 0, .2).set('knL', 1.1).set('thR', .3 + j * .5, 0, -.2).set('knR', .9); else R.set('head', -.12, .75).set('shL', -2.75, 0, .75).set('elL', -.35).set('shR', -2.75, 0, -.75).set('elR', -.35).set('thL', .05, 0, .2).set('thR', .05, 0, -.2).set('knL', 1.3 * Math.max(0, Math.sin((S.t - FLY) * 9))).set('knR', .15); P.yaw = S.t < FLY ? S.yaw0 + wrapA(S.lay - S.yaw0) * ease(k) : S.lay;
+  } else if (r < E.up) { const e = seg(r, .1, E.up), q = Math.sin(clamp(r / E.up) * Math.PI); th = S.flat * (1 - e); lift = lerp(.14, 0, e); R.hipT.y = -.52 * q; R.set('hips', .25 * q).set('spine', .55 * q).set('chest', .25 * q).set('head', -.4 * q).set('shL', -1.7 * (1 - e) - .3, 0, .35).set('elL', -.9 * q).set('shR', -1.7 * (1 - e) - .3, 0, -.35).set('elR', -.9 * q).set('thL', -1.75 * q, 0, .16).set('knL', 2.05 * q).set('thR', -1.15 * q, 0, -.12).set('knR', 2 * q).set('ftL', -.5 * q).set('ftR', -.6 * q); P.yaw = S.lay; }
+  else if (r < E.see) { th = 0; lift = 0; const q = r - E.up, a = wrapA(toC - S.lay), e = seg(r, E.up + .14, E.see); P.yaw = S.lay + a * e; R.set('head', .1, clamp(a * (1 - e), -1.1, 1.1) + Math.sin(q * 30) * .12, .12).set('spine', .1).set('shR', -2.35, .3, -.35).set('elR', -2.05 + Math.sin(q * 34) * .18).set('shL', .25, 0, .75).set('elL', -1.75).set('thL', 0, 0, .09).set('thR', 0, 0, -.09); }
+  else if (r < E.walk) { th = 0; lift = 0; P.yaw = toC; const a = Math.sin(S.ph), b = Math.cos(S.ph); R.hipT.y = Math.abs(b) * .05 - .04; R.set('thL', -a * .72).set('knL', .1 + Math.max(0, b) * 1.45).set('thR', a * .72).set('knR', .1 + Math.max(0, -b) * 1.45).set('hips', .1, a * .12).set('spine', .2).set('head', .22, 0, a * .06).set('shL', a * .95, 0, .32).set('elL', -.75).set('shR', -a * .95, 0, -.32).set('elR', -.75); }
+  else if (r < E.set) { th = 0; lift = 0; P.yaw = toC; const down = r < E.pick ? Math.sin(clamp((r - E.walk) / (E.pick - E.walk)) * Math.PI) : 0; R.hipT.y = -.3 * down; R.hipT.z = -.12 * down; R.set('hips', .62 * down).set('spine', .5 * down + .1).set('chest', .2 * down).set('head', -.25 * down + .2).set('thL', -1.2 * down, 0, .12).set('knL', 1.15 * down).set('thR', -1.05 * down, 0, -.12).set('knR', 1.05 * down).set('shL', -1.1, 0, .1).set('shR', -1.1, 0, -.1).set('elL', -.4).set('elR', -.4); if (r > E.pick) R.set('head', .3, Math.sin(r * 26) * .2); }
+  else { th = 0; const e = seg(r, E.set, E.mount - .04), q = clamp((r - E.set) / (E.mount - E.set)); P.yaw = toC + wrapA(P.camYaw - toC) * e; S.cyaw = P.yaw; lift = (m.seat - .93) * e + Math.sin(q * Math.PI) * .42; R.set('spine', .25 * (1 - q)).set('thL', -1.1 * q - .3, 0, .5 * Math.sin(q * Math.PI)).set('knL', 1.1 * q + .3).set('thR', .2 - 1.2 * q, 0, -.5 * Math.sin(q * Math.PI)).set('knR', .5 + .6 * q).set('shL', -.6, 0, .4 + 1.1 * q).set('shR', -.6, 0, -.4 - 1.1 * q).set('elL', -.4).set('elR', -.4); }
+  R.set('scarf1', .3 + (r < 0 ? .7 : 0)).set('pony', .2 + (k < 1 ? .8 : 0)); R.apply(dt, kk); const g = P.group, fall = r < 0 ? lerp(0, 1, ease(k)) : 1, dy = S.ax0 + wrapA(S.lay - S.ax0) * fall, d = t1.set(Math.sin(dy), 0, Math.cos(dy)); qa.setFromAxisAngle(ax.crossVectors(UP, d).normalize(), th); g.quaternion.copy(qa).multiply(qb.setFromAxisAngle(UP, P.yaw)); g.position.copy(P.pos); g.position.y += lift; P.foc.lerp(t2.set(d.x, 0, d.z).multiplyScalar(Math.sin(th) * .8), 1 - Math.exp(-7 * dt));
+  // the unicycle: cartwheels away, lies there with its wheel still turning, gets hoisted, steadied and sat on
+  const c = P.cyc; S.spin *= Math.exp(-dt * .8); c.roll += S.spin * dt; m.visible = true; const kc = clamp(S.t / .8), lie = qb.setFromEuler(eu.set(0, S.cyaw + (S.t < .8 ? ease(kc) * 2.2 * S.side : 2.2 * S.side), 1.42, 'YXZ')); if (r >= E.walk) lie.setFromEuler(eu.set(0, S.lieY, 1.42, 'YXZ')); else S.lieY = S.cyaw + ease(kc) * 2.2 * S.side;
+  if (r < E.walk) { m.position.lerpVectors(S.from, S.C, ease(kc)); m.position.y = lerp(S.fy, gy(m.position.x, m.position.z, Math.max(S.from.y, S.C.y)), Math.min(1, kc * 2)) + Math.sin(kc * Math.PI) * .7 + (S.t > .8 ? Math.max(0, Math.sin((S.t - .8) * 14)) * Math.exp(-(S.t - .8) * 6) * .2 : 0) + .1 * kc; m.quaternion.copy(S.cq).slerp(lie, kc); if (kc >= 1 && !S.clang) { S.clang = 1; sfx('clang', S.C); fx.dust(S.C, 6); } }
+  else { const e = seg(r, E.walk + .2, E.pick), up = r > E.pick ? toC + wrapA(P.camYaw - toC) * seg(r, E.pick, E.set) : toC; if (r > E.pick) S.cyaw = up; const wob = r > E.pick && r < E.set ? Math.sin((r - E.pick) * 30) * .07 : 0; qc.setFromEuler(eu.set(0, up, wob, 'YXZ')); m.quaternion.copy(lie).slerp(qc, e); m.position.copy(S.C); m.position.y = lerp(gy(S.C.x, S.C.z, S.C.y), rideY(S.C.x, S.C.z, S.C.y), seg(r, E.set, E.mount)) + .1 * (1 - e) + Math.sin(e * Math.PI) * .22; }
+  m.wheel.rotation.x = c.roll; g.updateMatrixWorld(true); m.updateMatrixWorld(true); P.holster = true; P.gunRoot.visible = false;
+  const grip = r > E.walk && r < E.mount ? seg(r, E.walk, E.walk + .2) * (1 - seg(r, E.set + .12, E.mount)) : 0; if (grip > 0) { const pole = V(0, -1, -.3); for (const s of [-1, 1]) { const N = s > 0 ? 'L' : 'R'; t1.set(s * .05, m.seat - .1 - (s < 0 ? .16 : 0), 0); m.localToWorld(t1); t1.lerp(P.rig.pos('ha' + N, t2), 1 - grip); P.rig.ik('sh' + N, 'el' + N, t1, pole, P.rig.s.ua, P.rig.s.fa + .05); } g.updateMatrixWorld(true); }
+  if (r > E.set) { feet(P, m, seg(r, E.set + .18, E.mount)); g.updateMatrixWorld(true); } P.muzzle.copy(P.pos).setY(P.pos.y + 1);
+}

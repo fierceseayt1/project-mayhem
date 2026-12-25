@@ -1,0 +1,74 @@
+// Procedural low-poly modelling kit. Shapes are appended to a Batch and become a single mesh.
+import * as THREE from 'three';
+import { TEX } from './textures.js';
+import { V, rng, noise } from './core.js';
+const D = .4; // texture tiles per metre
+const cCache = {}; export const col = h => cCache[h] ||= new THREE.Color(h);
+const PAINTED = new Set(['plank', 'bark', 'stone', 'rock', 'strata', 'door', 'crate']), WHITE = new THREE.Color('#ffffff');
+const _n = V(), _e1 = V(), _e2 = V(), _c = V();
+export const GEOS = []; // everything small enough to be somebody's hat, for mirror.js
+export class Batch {
+  constructor(bones) { this.p = []; this.n = []; this.u = []; this.c = []; this.a = []; this.si = []; this.sw = []; this.M = new THREE.Matrix4(); this.st = []; this.color = col('#ffffff'); this.layer = 0; this.glow = 0; this.sway = 0; this.grad = null; this.bones = bones || null; this.bind = [0, 0, 0]; this.den = D; this.fluff = null; }
+  // --- transform stack
+  push(x = 0, y = 0, z = 0, ry = 0, rx = 0, rz = 0, s = 1) { this.st.push(this.M.clone()); const m = new THREE.Matrix4().compose(V(x, y, z), new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz, 'YXZ')), typeof s === 'number' ? V(s, s, s) : V(...s)); this.M.multiply(m); return this; }
+  pop() { this.M = this.st.pop(); return this; }
+  mat(tex, color = '#ffffff', glow = 0, sway = 0) { this.layer = TEX[tex]; if (this.layer === undefined) throw Error('no texture ' + tex); this.color = typeof color === 'string' ? col(color) : color; if (PAINTED.has(tex)) this.color = this.color.clone().lerp(WHITE, .6).multiplyScalar(1.12); this.glow = glow; this.sway = sway; return this; }
+  bone(a, b = a, w = 0) { this.bind = [this.bones[a], this.bones[b], w]; return this; }
+  // --- one triangle; `ref` (local) is a point the face must look away from
+  tri(a, b, c, uv, ref, binds) {
+    _e1.subVectors(b, a); _e2.subVectors(c, a); _n.crossVectors(_e1, _e2); if (_n.lengthSq() < 1e-12) return;
+    if (ref) { _c.copy(a).add(b).add(c).divideScalar(3).sub(ref); if (_n.dot(_c) < 0) { [b, c] = [c, b]; if (uv) uv = [uv[0], uv[2], uv[1]]; if (binds) binds = [binds[0], binds[2], binds[1]]; _n.negate(); } }
+    _n.normalize(); const ax = Math.abs(_n.x), ay = Math.abs(_n.y), az = Math.abs(_n.z), vs = [a, b, c];
+    const nW = _n.clone().transformDirection(this.M);
+    for (let i = 0; i < 3; i++) {
+      const v = vs[i]; let q, r;
+      if (uv) { q = uv[i][0]; r = uv[i][1]; } else if (ay >= ax && ay >= az) { q = v.x * this.den; r = v.z * this.den; } else if (ax > az) { q = v.z * this.den; r = -v.y * this.den; } else { q = v.x * this.den; r = -v.y * this.den; }
+      const w = v.clone().applyMatrix4(this.M); this.p.push(w.x, w.y, w.z);
+      if (this.fluff) { const f = _c.copy(w).sub(this.fluff).normalize().multiplyScalar(.75).add(nW).normalize(); this.n.push(f.x, f.y, f.z); } else this.n.push(nW.x, nW.y, nW.z);
+      this.u.push(q, r); let k = 1; if (this.grad) { const [y0, y1, k0, k1] = this.grad; const t = Math.min(1, Math.max(0, (w.y - y0) / (y1 - y0))); k = k0 + (k1 - k0) * t; }
+      this.c.push(this.color.r * k, this.color.g * k, this.color.b * k); this.a.push(this.layer, this.glow, typeof this.sway === 'function' ? this.sway(w) : this.sway);
+      if (this.bones) { const s = binds ? binds[i] : this.bind; this.si.push(s[0], s[1], 0, 0); this.sw.push(1 - s[2], s[2], 0, 0); }
+    }
+  }
+  quad(a, b, c, d, uv, ref) { const q = uv === true ? [[0, 1], [1, 1], [1, 0], [0, 0]] : uv; this.tri(a, b, c, q && [q[0], q[1], q[2]], ref); this.tri(a, c, d, q && [q[0], q[2], q[3]], ref); }
+  // upright picture facing +z, full texture
+  pic(w, h, y = 0) { this.quad(V(-w / 2, y, 0), V(w / 2, y, 0), V(w / 2, y + h, 0), V(-w / 2, y + h, 0), true, V(0, y + h / 2, -1)); return this; }
+  // box standing on y=0; t = top scale, full = map whole texture on each face
+  box(w, h, d, t = 1, full = false, tz = t) {
+    const x = w / 2, z = d / 2, p = [V(-x, 0, -z), V(x, 0, -z), V(x, 0, z), V(-x, 0, z), V(-x * t, h, -z * tz), V(x * t, h, -z * tz), V(x * t, h, z * tz), V(-x * t, h, z * tz)], ref = V(0, h / 2, 0), u = full || undefined;
+    this.quad(p[3], p[2], p[6], p[7], u, ref); this.quad(p[1], p[0], p[4], p[5], u, ref); this.quad(p[2], p[1], p[5], p[6], u, ref); this.quad(p[0], p[3], p[7], p[4], u, ref); this.quad(p[7], p[6], p[5], p[4], u, ref); this.quad(p[0], p[1], p[2], p[3], u, ref); return this;
+  }
+  // tube through rings; ring: {y,x,z,rx,rz,e(squareness 0..1),b:[bone,bone,w],c:colour,t:texture}
+  loft(rings, sides = 6, { cap0 = true, cap1 = true, rot = 0, face } = {}) {
+    const pts = rings.map(r => { const o = []; for (let i = 0; i < sides; i++) { const a = rot + i / sides * Math.PI * 2; let cx = Math.sin(a), cz = Math.cos(a); if (r.e) { const m = Math.max(Math.abs(cx), Math.abs(cz)), k = 1 + (1 / m - 1) * r.e; cx *= k; cz *= k; } o.push(V((r.x || 0) + cx * r.rx, r.y, (r.z || 0) + cz * (r.rz ?? r.rx))); } return o; });
+    const ctr = rings.map(r => V(r.x || 0, r.y, r.z || 0)), bn = rings.map(r => r.b ? [this.bones[r.b[0]], this.bones[r.b[1] ?? r.b[0]], r.b[2] || 0] : this.bind), c0 = this.color, l0 = this.layer;
+    for (let k = 0; k < rings.length - 1; k++) {
+      if (rings[k].c) this.color = col(rings[k].c); if (rings[k].t) this.layer = TEX[rings[k].t];
+      const ref = ctr[k].clone().lerp(ctr[k + 1], .5);
+      for (let i = 0; i < sides; i++) {
+        const j = (i + 1) % sides, a = pts[k][i], b = pts[k][j], c = pts[k + 1][j], d = pts[k + 1][i], B = this.bones ? [bn[k], bn[k], bn[k + 1], bn[k + 1]] : null;
+        let uv = null, sv = null;
+        if (face) { const mz = (a.z + b.z + c.z + d.z) / 4 - (face.z || 0); if (mz > (face.min ?? 0)) { const f = p => [.5 + (p.x - (face.x || 0)) / face.w, 1 - (p.y - face.y) / face.h]; uv = [a, b, c, d].map(f); sv = [this.layer, this.color]; this.layer = TEX[face.tex]; this.color = col(face.c || '#ffffff'); } }
+        this.tri(a, b, c, uv && [uv[0], uv[1], uv[2]], ref, B && [B[0], B[1], B[2]]); this.tri(a, c, d, uv && [uv[0], uv[2], uv[3]], ref, B && [B[0], B[2], B[3]]);
+        if (sv) [this.layer, this.color] = sv;
+      }
+    }
+    const cap = (k, dir) => { const ref = ctr[k].clone(); ref.y -= dir * .5; for (let i = 0; i < sides; i++) this.tri(ctr[k], pts[k][i], pts[k][(i + 1) % sides], null, ref, B3(bn[k])); }, B3 = b => this.bones ? [b, b, b] : null;
+    if (cap0) cap(0, Math.sign(rings[0].y - rings[1].y) || -1); if (cap1) cap(rings.length - 1, Math.sign(rings.at(-1).y - rings.at(-2).y) || 1);
+    this.color = c0; this.layer = l0; return this;
+  }
+  cyl(r0, r1, h, sides = 8, o) { return this.loft([{ y: 0, rx: r0 }, { y: h, rx: r1 }], sides, o); }
+  // lumpy ball
+  blob(rx, ry = rx, rz = rx, seed = 1, amt = .18, det = 1) {
+    const g = new THREE.IcosahedronGeometry(1, det), q = g.attributes.position, r = rng(seed), o = r() * 99, f = i => { const v = V().fromBufferAttribute(q, i), k = 1 + (noise(v.x * 1.7 + o, v.y * 1.7 + v.z * 1.9 + o) - .5) * 2 * amt; return v.set(v.x * rx * k, v.y * ry * k, v.z * rz * k); };
+    for (let i = 0; i < q.count; i += 3) this.tri(f(i), f(i + 1), f(i + 2), null, V()); g.dispose(); return this;
+  }
+  // ring lying flat around y, tube radius t
+  torus(R, t, sides = 14, tube = 5) { const P = (i, j) => { const a = i / sides * 6.2832, b = j / tube * 6.2832; return V(Math.cos(a) * (R + Math.cos(b) * t), Math.sin(b) * t, Math.sin(a) * (R + Math.cos(b) * t)); }; for (let i = 0; i < sides; i++) { const a = (i + .5) / sides * 6.2832, ref = V(Math.cos(a) * R, 0, Math.sin(a) * R); for (let j = 0; j < tube; j++) this.quad(P(i, j), P(i + 1, j), P(i + 1, j + 1), P(i, j + 1), null, ref); } return this; }
+  geometry() {
+    const g = new THREE.BufferGeometry(), f = (n, a, s, T = Float32Array) => g.setAttribute(n, new THREE.BufferAttribute(new T(a), s));
+    f('position', this.p, 3); f('normal', this.n, 3); f('uv', this.u, 2); f('color', this.c, 3); f('aMat', this.a, 3);
+    if (this.bones) { f('skinIndex', this.si, 4, Uint16Array); f('skinWeight', this.sw, 4); } g.computeBoundingSphere(); if (this.p.length < 90000) { GEOS.push(new WeakRef(g)); } return g;
+  }
+  get empty() { return !this.p.length; }
+}

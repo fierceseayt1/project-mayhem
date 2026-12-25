@@ -1,0 +1,75 @@
+// One skin per body. Torso, arms and legs are tubes that grow out of each other: where two meet, both are pulled onto one
+// shared surface and get the same bone weights, so no gap opens up when they move. Facets stay flat and few: the bodies are as low-poly as the heads.
+import * as THREE from 'three';
+import { TEX } from './textures.js';
+import { V, clamp, lerp, smooth } from './core.js';
+import { col } from './build.js';
+const Zr = V(0, 0, 1), q = V(), g3 = V();
+const W = w => typeof w === 'string' ? { [w]: 1 } : w, mixW = (a, b, t) => { const o = {}; for (const k in a) o[k] = a[k] * (1 - t); for (const k in b) o[k] = (o[k] || 0) + b[k] * t; return o; };
+// ring: centre, radii, weights, colour of the stretch that starts here, and which way the tube is heading
+export const ring = (x, y, z, rx, rz, w, c, d = null, e = 0) => ({ p: V(x, y, z), rx, rz, w: W(w), c, d: d || V(0, 1, 0), e });
+class Tube {
+  constructor(rings, sides, tex, o = {}) { this.r = rings; this.n = sides; this.tex = tex; this.o = o; this.links = []; for (const r of rings) { r.d.normalize(); r.U = V().crossVectors(r.d, Zr).normalize(); r.V = V().crossVectors(r.U, r.d).normalize(); } }
+  // signed distance (roughly: rings are ellipses) and the weights at the nearest place along the tube
+  field(p, out) {
+    let best = 1e9, bk = 0, bt = 0; const r = this.r;
+    for (let k = 0; k < r.length - 1; k++) {
+      const a = r[k], b = r[k + 1], dx = b.p.x - a.p.x, dy = b.p.y - a.p.y, dz = b.p.z - a.p.z, L = dx * dx + dy * dy + dz * dz; if (L < 1e-7) continue; const t = clamp(((p.x - a.p.x) * dx + (p.y - a.p.y) * dy + (p.z - a.p.z) * dz) / L), rx = lerp(a.rx, b.rx, t), rz = lerp(a.rz, b.rz, t), m = Math.min(rx, rz);
+      q.set(p.x - a.p.x - dx * t, p.y - a.p.y - dy * t, p.z - a.p.z - dz * t); const s = t < .5 ? a : b, u = q.dot(s.U) / rx, v = q.dot(s.V) / rz, w = q.dot(s.d) / m, f = (Math.sqrt(u * u + v * v + w * w) - 1) * m; if (f < best) { best = f; bk = k; bt = t; }
+    }
+    if (out) out.w = mixW(r[bk].w, r[bk + 1].w, bt); return best;
+  }
+  grid() { // vertices, plus smooth normals from the faces round each
+    const { r, n, o } = this, P = r.map(k => Array.from({ length: n }, (_, i) => { const a = (o.rot ?? 0) + i / n * 6.28319; let s = Math.sin(a), c = Math.cos(a); if (k.e) { const m = 1 + (1 / Math.max(Math.abs(s), Math.abs(c)) - 1) * k.e; s *= m; c *= m; } return { root: k.root, p: k.p.clone().addScaledVector(k.U, s * k.rx).addScaledVector(k.V, c * k.rz), n: V(), w: k.w }; })), F = [];
+    const add = (a, b, c, ref, k) => { const N = V().crossVectors(V().subVectors(b.p, a.p), V().subVectors(c.p, a.p)); if (N.lengthSq() < 1e-14) return; const m = V().copy(a.p).add(b.p).add(c.p).divideScalar(3).sub(ref); if (N.dot(m) < 0) { [b, c] = [c, b]; N.negate(); } for (const v of [a, b, c]) v.n.add(N); F.push([a, b, c, k]); };
+    for (let k = 0; k < r.length - 1; k++) { const ref = r[k].p.clone().lerp(r[k + 1].p, .5); for (let i = 0; i < n; i++) { const j = (i + 1) % n, a = P[k][i], b = P[k][j], c = P[k + 1][j], d = P[k + 1][i]; add(a, b, c, ref, k); add(a, c, d, ref, k); } }
+    for (const [k, inn] of [[0, 1], [r.length - 1, r.length - 2]]) { const c = { root: r[k].root, p: r[k].p.clone(), n: V(), w: r[k].w }, ref = r[k].p.clone().lerp(r[inn].p, .5); for (let i = 0; i < n; i++) add(c, P[k][i], P[k][(i + 1) % n], ref, Math.min(k, r.length - 2)); }
+    this.F = F; this.v = [...new Set(F.flatMap(f => f.slice(0, 3)))]; for (const v of this.v) v.n.normalize();
+  }
+}
+const smin = (a, b, k) => { const h = Math.max(k - Math.abs(a - b), 0) / k; return { d: Math.min(a, b) - h * h * k * .25, m: a < b ? h * h * .5 : 1 - h * h * .5, h }; };
+function weld(A, B, at, r) { // join tube B to tube A round the point `at`; r is the size of the limb there
+  const K = r * .95, R0 = r * 1.35, R1 = r * 2.5, a = {}, b = {};
+  for (const T of [A, B]) for (const v of T.v) {
+    const fo = 1 - smooth(R0, R1, v.p.distanceTo(at)); if (fo <= 0) continue; const f = p => smin(A.field(p), B.field(p), K).d, p = v.p.clone(), e = .004, own = T === A ? 1 : -1; let deep = false;
+    for (let i = 0; i < 4; i++) { const d = f(p); if (i === 0 && (T === A ? B : A).field(p) < -K * .7) { deep = true; } g3.set(f(q3(p, e, 0, 0)) - f(q3(p, -e, 0, 0)), f(q3(p, 0, e, 0)) - f(q3(p, 0, -e, 0)), f(q3(p, 0, 0, e)) - f(q3(p, 0, 0, -e))).multiplyScalar(.5 / e); const l = Math.max(.3, g3.length()); if (deep) break; const base = T.field(v.p); p.addScaledVector(g3, clamp((base - d) / (l * l), -r * .3, r * .3)); }
+    const s = smin(A.field(p, a), B.field(p, b), K); if (!deep && T === B && !v.root) v.p.lerp(p, fo); /* the limb flares out over the body, never the other way, or the two would flicker */
+    const w = mixW(a.w, b.w, s.m); v.w = mixW(v.w, mixW(own > 0 ? mixW(v.w, a.w, .5) : mixW(v.w, b.w, .5), w, Math.max(s.h > 0 ? 1 : 0, deep ? 1 : 0)), T === A ? fo * .55 : fo); /* the body gives a little; the limb does most of the moving */
+  }
+}
+const _q = V(), q3 = (p, x, y, z) => _q.set(p.x + x, p.y + y, p.z + z);
+export function body(b, tubes, links) {
+  const T = tubes.map(t => new Tube(...t)); for (const t of T) t.grid(); for (const [i, j, at, r] of links) weld(T[i], T[j], at, r);
+  const sk = v => { const e = Object.entries(v.w).sort((x, y) => y[1] - x[1]).slice(0, 4), s = e.reduce((a, x) => a + x[1], 0); while (e.length < 4) e.push([null, 0]); return [e.map(x => x[0] ? b.bones[x[0]] : 0), e.map(x => x[1] / s)]; };
+  for (const t of T) { let c = null; const cs = t.r.map(r => c = r.c || c), fc = t.o.face; for (const v of t.v) v.s = sk(v);
+    for (const [x, y, z, k] of t.F) { const vs = [x, y, z], N = V().crossVectors(V().subVectors(y.p, x.p), V().subVectors(z.p, x.p)), ax = Math.abs(N.x), ay = Math.abs(N.y), az = Math.abs(N.z), D = b.den, mz = (x.p.z + y.p.z + z.p.z) / 3, pic = fc && mz > fc.min && cs[k] === fc.on;
+      b.mat(pic ? fc.tex : t.r[k].t || t.tex, pic ? fc.c : cs[k]); N.normalize(); for (const v of vs) { const p = v.p; b.p.push(p.x, p.y, p.z); b.n.push(N.x, N.y, N.z); if (pic) b.u.push(.5 + p.x / fc.w, 1 - (p.y - fc.y) / fc.h); else if (ay >= ax && ay >= az) b.u.push(p.x * D, p.z * D); else if (ax > az) b.u.push(p.z * D, -p.y * D); else b.u.push(p.x * D, -p.y * D); b.c.push(b.color.r, b.color.g, b.color.b); b.a.push(b.layer, b.glow, 0); b.si.push(...v.s[0]); b.sw.push(...v.s[1]); } } }
+}
+// ---------------------------------------------------------------- limbs, from inside the body to the tips
+const joint = (R, x, y, r, sq, up, lo, c) => { for (const [o, w, k] of [[.85, .16, 1], [0, .5, 1.06], [-.85, .84, .98]]) R.push(ring(x, y + r * o, 0, r * k, r * k * sq, { [up]: 1 - w, [lo]: w }, c, V(0, -1, 0))); };
+const DN = () => V(0, -1, 0);
+// r: [shoulder, upper, elbow, forearm, wrist]; c: [sleeve, forearm, hand]; cuff: { c, y0, y1, r }; tip: rings past the wrist [drop, rx, rz, z]
+export function arm(J, S, r, c, { sq = 1, sides = 6, tex = 'cloth', cuff, hand = 0, htex = 'skin', tip, inner = .3 } = {}) {
+  const A = J['sh' + S], B = J['el' + S], E = J['ha' + S], x = A.x, s = Math.sign(x), sh = 'sh' + S, el = 'el' + S, ha = 'ha' + S, R = [];
+  R.push(ring(x * inner, A.y - r[0] * .25, A.z, r[0] * .7, r[0] * .7 * sq, 'chest', c[0], V(s, 0, 0)), ring(x * (inner + 1) * .5, A.y - r[0] * .15, A.z, r[0] * .96, r[0] * .96 * sq, { chest: .85, [sh]: .15 }, c[0], V(s, -.12, 0)), ring(x - s * r[0] * .1, A.y - r[0] * .12, A.z, r[0] * 1.04, r[0] * 1.02 * sq, { chest: .42, [sh]: .58 }, c[0], V(s, -1, 0)), ring(x, A.y - r[0] * .85, A.z, r[0] * .98, r[0] * sq, { chest: .1, [sh]: .9 }, c[0], V(s * .2, -1, 0)), ring(x, lerp(A.y, B.y, .52), A.z, r[1], r[1] * sq, sh, c[0], DN()));
+  R[0].root = R[1].root = 1; const n = R.length; joint(R, x, B.y, r[2], sq, sh, el, c[0]); for (let i = n + 1; i < R.length; i++) R[i].c = c[1];
+  R.push(ring(x, lerp(B.y, E.y, .5), 0, r[3], r[3] * sq, el, c[1], DN()));
+  if (cuff) R.push(ring(x, E.y + cuff.y1, 0, lerp(r[3], r[4], .6), lerp(r[3], r[4], .6) * sq, el, cuff.c, DN()), ring(x, E.y + cuff.y1 - .004, 0, cuff.r, cuff.r * sq, el, cuff.c, DN()), ring(x, E.y + cuff.y0, 0, r[4] * 1.12, r[4] * 1.08 * sq, { [el]: .8, [ha]: .2 }, cuff.c, DN()));
+  const H = tip || [[0, hand * .47, hand * .5], [hand * .5, hand * .37, hand * .64], [hand * 1.1, hand * .3, hand * .6], [hand * 1.55, hand * .2, hand * .42, .01], [hand * 1.72, hand * .08, hand * .18, .012]];
+  R.push(ring(x, E.y + r[4] * .5, 0, r[4], r[4] * sq, { [el]: .72, [ha]: .28 }, cuff ? c[2] : c[1], DN())); for (const [d, a, z, o = 0] of H) R.push(ring(x, E.y - d, o, a, z, d > 0 ? ha : { [el]: .35, [ha]: .65 }, c[2], DN()));
+  for (const k of R.slice(R.length - H.length - (cuff ? 1 : 0))) k.t = htex; return [R, sides, tex, { rot: Math.PI / sides }];
+}
+// r: [hip, thigh, knee, calf, ankle]; c: [trouser, shin, boot]; shaft: { top, r, c, cuff, cr }; s, len: size of the boot
+export function leg(J, S, r, c, s, { sq = 1, sides = 6, tex = 'cloth', shaft, sock, knee, len = 1 } = {}) {
+  const A = J['th' + S], B = J['kn' + S], E = J['ft' + S], x = A.x, th = 'th' + S, kn = 'kn' + S, ft = 'ft' + S, R = [], L = (y, z, a, b, w, k, e) => { const o = ring(x, y, z, a, b, w, k, DN(), e); R.push(o); return o; };
+  L(A.y + r[0] * .75, 0, r[0] * .5, r[0] * .5 * sq, 'hips', c[0]).root = 1; L(A.y + r[0] * .2, 0, r[0] * .96, r[0] * .98 * sq, { hips: .72, [th]: .28 }, c[0]); L(A.y - r[0] * .45, 0, r[0], r[0] * sq, { hips: .32, [th]: .68 }, c[0]); L(A.y - r[0] * 1.2, 0, r[0] * .98, r[0] * sq, { hips: .06, [th]: .94 }, c[0]); L(lerp(A.y, B.y, .58), .004, r[1], r[1] * sq, th, c[0]);
+  const n = R.length; joint(R, x, B.y, r[2], sq, th, kn, c[0]); for (let i = n + 2; i < R.length; i++) R[i].c = c[1]; if (knee) for (const i of [0, 1]) { const k = R[n + i]; k.c = knee; k.t = 'leather'; } const b = 'leather', top = shaft ? E.y + shaft.top : 0;
+  if (shaft) { L(top + .012, -.006, r[3], r[3], kn, shaft.cuff); L(top + .008, -.005, shaft.cr, shaft.cr, kn, shaft.cuff); L(top - .03, -.004, shaft.cr * 1.02, shaft.cr * 1.02, kn, shaft.cuff); L(top - .034, -.004, shaft.r, shaft.r, kn, c[2]).t = b; L(lerp(top, E.y, .5), -.004, shaft.r * .9, shaft.r * .92, kn, c[2]).t = b; L(lerp(top, E.y, .78), -.002, shaft.r * .8, shaft.r * .86, kn, c[2]).t = b; }
+  else { L(lerp(B.y, E.y, .45), -.012, r[3], r[3] * sq, kn, c[1]); L(E.y + s * .5 + .05, -.002, r[4], r[4] * sq, kn, sock || c[1]); }
+  L(E.y + s * .16, s * .03, s * (shaft ? .47 : .42), s * (shaft ? .56 : .48), { [kn]: .6, [ft]: .4 }, c[2]).t = b; L(Math.min(s * .92, E.y - s * .02), s * .1 * len, s * .45, s * .66 * len, { [kn]: .22, [ft]: .78 }, c[2]).t = b; const h = Math.min(s * .92, E.y - s * .02); L(Math.min(s * .64, h * .8), s * .2 * len, s * .45, s * .82 * len, ft, c[2], .3).t = b; L(Math.min(s * .36, h * .5), s * .3 * len, s * .47, s * .98 * len, ft, c[2], .4).t = b; L(s * .16, s * .32 * len, s * .46, s * 1.0 * len, ft, c[2], .4).t = b;
+  return [R, sides, tex, { rot: Math.PI / sides }];
+}
+export const sole = (b, J, S, s, c, len = 1) => { b.bone('ft' + S).mat('plain', c).push(J['ft' + S].x, 0, 0).loft([{ y: 0, z: s * .32 * len, rx: s * .48, rz: s * 1.05 * len, e: .4 }, { y: s * .24, z: s * .32 * len, rx: s * .5, rz: s * 1.06 * len, e: .4 }], 7).pop(); };
+export const thumb = (b, J, S, s, c) => { const h = J['ha' + S]; b.bone('ha' + S).mat('skin', c).push(h.x + (S === 'L' ? -1 : 1) * s * .12, h.y - s * .38, s * .36, 0, -.5).loft([{ y: .02, rx: s * .2 }, { y: -s * .4, rx: s * .17 }, { y: -s * .78, rx: s * .08 }], 5).pop(); };
+// torso + both arms + both legs, welded
+export function humanoid(b, J, torso, arms, legs, ra, rl) { const t = [torso, ...arms, ...legs], L = []; arms.forEach((_, i) => L.push([0, 1 + i, J[i ? 'shR' : 'shL'].clone().add(V(0, -ra * .15, 0)), ra])); legs.forEach((_, i) => L.push([0, 1 + arms.length + i, J[i ? 'thR' : 'thL'], rl])); body(b, t, L); }

@@ -1,0 +1,12 @@
+// Feet first: where the foot has to be is worked out from how far the body really moved, and the leg bends to reach it. Nobody skates.
+import { clamp, lerp } from './core.js';
+// u: 0..1 round one stride. The foot is on the ground for `duty` of it, moving backwards exactly as fast as the body moves forwards
+export function foot(u, A, lift, duty) { u -= Math.floor(u); if (u < duty) return [A * (1 - 2 * u / duty), 0]; const s = (u - duty) / (1 - duty), e = s * s * (3 - 2 * s); return [-A + 2 * A * e, lift * Math.sin(Math.PI * Math.min(1, s * 1.08)) * (s < .93 ? 1 : (1 - s) / .07)]; }
+// how much of a stride a distance is
+export const strides = (dist, A, duty) => dist * duty / (2 * A);
+// hip height that lets a leg of length L reach a step of A
+export const stand = (L, A) => Math.min(L * .985, Math.sqrt(Math.max(.1, (L * .998) ** 2 - A * A)));
+// thigh and knee angles for a foot at z in front, y above the ground, hip at H
+export function bend(z, y, H, th, sh) { const D = Math.max(.1, H - y), r = clamp(Math.hypot(z, D), Math.abs(th - sh) + .01, (th + sh) * .9995), al = Math.atan2(z, D), be = Math.acos(clamp((th * th + r * r - sh * sh) / (2 * th * r), -1, 1)), kn = Math.PI - Math.acos(clamp((th * th + sh * sh - r * r) / (2 * th * sh), -1, 1)); return [-(al + be), kn]; }
+// both legs of a rig. w: 0 standing, 1 walking
+export function walk(R, ph, A, lift, duty, w, idle = [0, .08]) { const { th, sh } = R.s, L = th + sh, H = stand(L, A); for (const [S, o, s] of [['L', 0, 1], ['R', .5, -1]]) { const [z, y] = foot(ph + o, A, lift, duty), [t, k] = bend(z, y, H, th, sh), a = lerp(idle[0], t, w), b = lerp(idle[1], k, w); R.direct('th' + S, a, 0, s * .02).direct('kn' + S, b).direct('ft' + S, -(a + b) * .92); } R.hipT.y = (H - L) * w - .01; }

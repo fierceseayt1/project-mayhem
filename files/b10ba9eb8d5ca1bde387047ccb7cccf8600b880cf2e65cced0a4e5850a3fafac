@@ -1,0 +1,52 @@
+// Skeletons, skinned meshes, pose blending and two-bone IK.
+import * as THREE from 'three';
+import { TEX } from './textures.js';
+import { G, V } from './core.js';
+import { Batch } from './build.js';
+const DOWN = V(0, -1, 0), q1 = new THREE.Quaternion(), a1 = V(), a2 = V(), a3 = V(), a4 = V();
+const SOFT = { head: .58, neck2: .6, shL: .58, shR: .58, elL: .52, elR: .52, haL: .5, haR: .5, chest: .72, spine: .76, pony: .4, pony2: .36, scarf1: .45, scarf2: .4, scarf3: .4, case: .42, tie: .38, tieI: .38, robe: .5, tail: .45, pack: .5, door: 1 };
+// its own copy of the paint, so that it can flash and blink by itself
+export function rigMat(face) {
+  const f = G.matRim.clone(); f.userData = { blink: { value: new THREE.Vector2(-1, TEX[face + 'Shut'] ?? 0) }, face, shut: 0, flash: { value: 0 }, flashCol: { value: new THREE.Color('#ffffff') } }; f.defines = { ...G.matRim.defines }; const src = G.matRim.onBeforeCompile; f.onBeforeCompile = (sh, r) => { src(sh, r); sh.uniforms.uFlash = f.userData.flash; sh.uniforms.uBlink = f.userData.blink; sh.uniforms.uFlashCol = f.userData.flashCol; }; f.customProgramCacheKey = G.matRim.customProgramCacheKey;
+  f.userData.shut = face ? TEX[face] : -1; return f;
+}
+export class Rig {
+  // s: measurements in metres. Arms and legs rest straight down; characters face +Z, their right hand is at -X.
+  constructor(s, build, face) {
+    this.s = s; const defs = [['hips', null, 0, s.hip, 0], ['spine', 'hips', 0, s.spine * .3, 0], ['chest', 'spine', 0, s.spine * .4, 0], ['neck', 'chest', 0, s.spine * .3 + s.neck * .3, 0], ['head', 'neck', 0, s.neck, 0]];
+    for (const [S, x] of [['L', 1], ['R', -1]]) { defs.push(['sh' + S, 'chest', x * s.shW, s.spine * .3 - .04, 0], ['el' + S, 'sh' + S, 0, -s.ua, 0], ['ha' + S, 'el' + S, 0, -s.fa, 0], ['th' + S, 'hips', x * s.hipW, -.02, 0], ['kn' + S, 'th' + S, 0, -s.th, 0], ['ft' + S, 'kn' + S, 0, -s.sh, 0]); }
+    for (const e of s.extra || []) defs.push(e);
+    this.b = {}; this.names = {}; const list = []; this.rest = {};
+    for (const [n, p, x, y, z] of defs) { const b = new THREE.Bone(); b.name = n; b.position.set(x, y, z); b.rotation.order = 'YXZ'; if (p) this.b[p].add(b); this.b[n] = b; this.names[n] = list.length; list.push(b); this.rest[n] = V(x, y, z).add(p ? this.rest[p] : V()); }
+    const key = build; let geo = Rig.cache.get(key); if (!geo) { const b = new Batch(this.names); b.den = 1.6; build(b, this.rest, s); geo = b.geometry(); Rig.cache.set(key, geo); }
+    this.face = face; const f = this.mat = rigMat(face);
+    this.mesh = new THREE.SkinnedMesh(geo, f); this.mesh.castShadow = true; this.mesh.frustumCulled = false;
+    this.root = new THREE.Group(); this.root.add(this.mesh); this.mesh.add(this.b.hips); for (const e of defs) if (!e[1] && e[0] !== 'hips') this.mesh.add(this.b[e[0]]); this.mesh.updateMatrixWorld(true); this.mesh.bind(new THREE.Skeleton(list));
+    this.cur = {}; this.tgt = {}; this.spd = {}; this.hipOff = V(); this.hipT = V(); for (const n in this.b) { this.cur[n] = V(); this.tgt[n] = V(); this.spd[n] = V(); }
+  }
+  set blink(v) { if (this.face) this.mat.userData.blink.value.x = v ? TEX[this.face] : -1; }
+  get flash() { return this.mat.userData.flash.value; } set flash(v) { this.mat.userData.flash.value = v; }
+  clear() { for (const n in this.tgt) this.tgt[n].set(0, 0, 0); this.hipT.set(0, 0, 0); return this; }
+  set(n, x = 0, y = 0, z = 0) { this.tgt[n].set(x, y, z); return this; }
+  direct(n, x = 0, y = 0, z = 0) { this.tgt[n].set(x, y, z); this.cur[n].set(x, y, z); this.spd[n].set(0, 0, 0); return this; } // no springs: for feet that must not lag
+  add(n, x = 0, y = 0, z = 0) { this.tgt[n].x += x; this.tgt[n].y += y; this.tgt[n].z += z; return this; }
+  // joints chase their pose on springs: hands, head and hair overshoot a touch and settle, hips and legs barely do
+  apply(dt, k = 16) {
+    const snap = dt * k > 6, w = k * 1.3, n1 = snap ? 1 : Math.max(1, Math.ceil(dt * w / .45)), h = dt / n1, a = 1 - Math.exp(-k * dt);
+    for (const n in this.b) { const c = this.cur[n], t = this.tgt[n], v = this.spd[n]; if (snap) { c.copy(t); v.set(0, 0, 0); } else { const K = w * w, C = 2 * (SOFT[n] ?? .85) * w; for (let i = 0; i < n1; i++) { v.x += ((t.x - c.x) * K - v.x * C) * h; v.y += ((t.y - c.y) * K - v.y * C) * h; v.z += ((t.z - c.z) * K - v.z * C) * h; c.x += v.x * h; c.y += v.y * h; c.z += v.z * h; } } this.b[n].rotation.set(c.x, c.y, c.z); }
+    this.hipOff.lerp(this.hipT, a); this.b.hips.position.copy(this.rest.hips).add(this.hipOff); }
+  // solve shoulder+elbow (or hip+knee) so the end joint reaches `target` (world)
+  ik(up, lo, target, pole, Lu, Ll) {
+    const U = this.b[up], W = this.b[lo], P = U.parent; a1.copy(target); P.worldToLocal(a1); a1.sub(U.position); let d = a1.length(); const D = Math.min(Lu + Ll - .004, Math.max(.05, d)); a1.normalize();
+    const c = Math.acos(Math.max(-1, Math.min(1, (Lu * Lu + D * D - Ll * Ll) / (2 * Lu * D)))); a2.copy(pole).transformDirection(P.matrixWorld.clone().invert()); a3.crossVectors(a1, a2).normalize(); a2.copy(a1).applyAxisAngle(a3, c); // upper dir
+    U.quaternion.setFromUnitVectors(DOWN, a2); a4.copy(a1).multiplyScalar(D).addScaledVector(a2, -Lu).normalize().applyQuaternion(q1.copy(U.quaternion).invert()); W.quaternion.setFromUnitVectors(DOWN, a4);
+  }
+  pos(n, o = V()) { return o.setFromMatrixPosition(this.b[n].matrixWorld); }
+}
+Rig.cache = new Map();
+
+// --- body-part helpers used by every humanoid builder
+export function limb(b, J, up, lo, r, c, { tex = 'cloth', sides = 6, squash = 1 } = {}) { // r: [top, mid, joint, mid, end]
+  const A = J[up], B = J[lo], E = J[lo === 'elL' ? 'haL' : lo === 'elR' ? 'haR' : lo === 'knL' ? 'ftL' : 'ftR'], cs = Array.isArray(c) ? c : [c, c], par = up.startsWith('sh') ? 'chest' : 'hips', L1 = A.y - B.y, L2 = B.y - E.y, x = A.x, z = A.z;
+  b.mat(tex, cs[0]); b.loft([{ y: A.y + r[0] * .55, x, z, rx: r[0] * .62, rz: r[0] * .6 * squash, b: [par, up, .5] }, { y: A.y - r[0] * .15, x, z, rx: r[0], rz: r[0] * squash, b: [up] }, { y: A.y - L1 * .5, x, z, rx: r[1], rz: r[1] * squash, b: [up] }, { y: B.y + r[2] * .75, x, z, rx: r[2] * 1.04, rz: r[2] * squash, b: [up, lo, .22] }, { y: B.y - r[2] * .45, x, z, rx: r[2], rz: r[2] * squash, b: [up, lo, .8], c: cs[1] }, { y: B.y - L2 * .42, x, z: z - (up[0] === 't' ? .012 : 0), rx: r[3], rz: r[3] * squash, b: [lo], c: cs[1] }, { y: E.y + .02, x, z, rx: r[4], rz: r[4] * squash, b: [lo], c: cs[1] }], sides, { rot: .3 });
+}

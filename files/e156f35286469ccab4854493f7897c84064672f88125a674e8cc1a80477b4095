@@ -1,0 +1,88 @@
+// Inside the Town Hall. He is bigger in there than he looks, and he has not been cleaned since the last inspection.
+import * as THREE from 'three';
+import { G, V, clamp, lerp, rand, forward, smooth, damp } from './core.js';
+import { CAVE } from './layout.js';
+import { phys } from './physics.js';
+import { mesh, makeHen } from './characters.js';
+import { makeGun } from './weapons_models.js';
+import { fx, SH } from './fx.js';
+import { sfx } from './audio.js';
+import { camrig } from './camera.js';
+import * as M from './models.js';
+import { model } from './houses.js';
+const { x: CX, z: CZ, r: CR } = CAVE, t1 = V(), DOWN = Math.PI;
+let root, prize, orbit, beam, hen, uvula, fade = 0, go = null, drip = 0; const el = () => document.getElementById('fade');
+const at = (x, z) => V(CX + x, phys.H(CX + x, CZ + z), CZ + z); // the way out is towards +z
+function roof(b) { // ribbed, wet and pink
+  const R = 22.6, N = 26, K = 7, P = (i, k) => { const a = i / N * 6.2832, u = k / K * 1.5708, rib = 1 + (i % 2 ? .045 : -.03) * Math.cos(u) + Math.sin(k * 2.3 + i) * .012; return V(Math.sin(a) * Math.cos(u) * R * rib, -1 + Math.sin(u) * 14.5 * rib, Math.cos(a) * Math.cos(u) * R * rib); };
+  for (let k = 0; k < K; k++) for (let i = 0; i < N; i++) { const p = [P(i, k), P(i + 1, k), P(i + 1, k + 1), P(i, k + 1)], c = p[0].clone().add(p[2]).multiplyScalar(1); b.mat('rock', k < 1 ? '#ffc0c8' : (i + k) % 3 ? '#f07a92' : '#e0608a', .1); b.quad(p[0], p[1], p[2], p[3], null, c); }
+  for (let k = 0; k < 9; k++) { const z = -15 + k * 3.6, h = 14 * Math.sqrt(Math.max(.05, 1 - (z / 22) ** 2)) - 1.6; for (const s of [-1, 1]) for (let i = 0; i < 6; i++) { const a = .1 + i * .2; b.mat('plain', i % 2 ? '#ff9ab0' : '#ffa8ba', .1).push(s * Math.sin(a) * h * 1.32, h * Math.cos(a) - .35, z + Math.sin(i * 1.3 + k) * .25, 0, 0, -s * a * 1.2).blob(2, .55, .6, k + i, .07, 1).pop(); } } // the ridges you can feel with your tongue
+}
+function tooth(b, h, w, gold) { b.mat(gold ? 'metal' : 'plain', gold ? '#ffd45c' : '#fff6dc', gold ? .25 : .14).loft([{ y: -.6, rx: w * .8, rz: w * .6 }, { y: 0, rx: w, rz: w * .75 }, { y: h * .55, rx: w * .92, rz: w * .62 }, { y: h * .9, rx: w * .62, rz: w * .4 }, { y: h, rx: w * .3, rz: w * .16 }], 6); b.mat('plain', '#e0607e', .05).push(0, -.1, 0).blob(w * 1.35, .5, w * 1.15, 2, .1, 1).pop(); }
+function teeth(b) { // two rows across the way out, one gold, one missing
+  for (let i = 0; i < 11; i++) { const a = (i - 5) * .15, x = Math.sin(a) * 17.6, z = Math.cos(a) * 17.6, mid = Math.abs(i - 5) < 2; if (mid) continue; b.push(x, 0, z, a); tooth(b, 2.6 + (i % 3) * .6, .95, i === 2); b.pop(); phys.cyl(CX + x, CZ + z, .95, 0, 6.5); }
+  for (let i = 0; i < 12; i++) { const a = (i - 5.5) * .15; b.push(Math.sin(a) * 18.4, 9.4 - Math.abs(i - 5.5) * .35, Math.cos(a) * 18.4, a, 0, DOWN); tooth(b, 2.4 + (i % 2) * .9, .95, i === 8); b.pop(); }
+}
+function tongue(b) { // rolled out for visitors
+  const W = z => 3.1 + Math.sin(z * .25) * .25, Y = (x, z) => .16 + .22 * Math.cos(x / W(z) * 1.4) + Math.sin(z * .9) * .06; for (let k = 0; k < 14; k++) { const z0 = 3 + k * 1.05, z1 = z0 + 1.05; for (let i = 0; i < 6; i++) { const u0 = -1 + i / 3, u1 = u0 + 1 / 3, g = (u, z) => V(u * W(z), phys.H(CX + u * W(z), CZ + z) - 3 + Y(u * W(z), z), z); b.mat('cloth', i === 0 || i === 5 ? '#ffd45c' : (k + i) % 2 ? '#ef3e4a' : '#e0304a', i === 0 || i === 5 ? .1 : .06); b.quad(g(u0, z0), g(u1, z0), g(u1, z1), g(u0, z1), null, V(0, -20, z0)); } }
+  for (let i = 0; i < 16; i++) b.mat('plain', '#ff8aa0', .08).push(Math.sin(i * 7) * 2, .36, 4 + i * .85).blob(.13, .09, .13, i, 0, 0).pop();
+}
+function clutter(b) { // everything he has eaten since 1911
+  const P = (x, z, ry, f, r = .8, h = 1.4) => { const y = phys.H(CX + x, CZ + z) - 3; b.push(x, y, z, ry); f(b); b.pop(); if (r) phys.cyl(CX + x, CZ + z, r, y, 3 + y + h); };
+  P(-11, 6, 1.9, b => { b.mat('plank', '#a56534').push(0, .78, 0).box(2.2, .12, 1.1).pop(); for (const s of [-1, 1]) b.push(s * .85, 0, 0).box(.4, .8, .95).pop(); b.mat('paper').push(0, .92, .1, 0, -1.5).pic(.5, .6).pop(); b.mat('metal', '#5ee6c5').push(.6, .9, 0).box(.5, .35, .4).pop(); b.mat('plain', '#fff4dc', .3).push(-.7, .9, .1).cyl(.1, .1, .22, 7).pop(); }, 1.1, 1);
+  P(-13.2, -2, .9, b => { for (let i = 0; i < 3; i++) b.mat('metal', ['#9ab8d0', '#7f98b0', '#cfe4f2'][i]).push(i * .75 - .75, -.3 - i * .15, 0, 0, i * .12, (i - 1) * .16).box(.7, 1.9, .7, .98).pop(); b.mat('paper').push(-.6, 1.5, .1, .4, -1.2).pic(.5, .6).pop(); }, 1.1, 1.7);
+  P(12, 5, -1.9, b => { b.mat('cloth', '#3f8fe0'); b.push(0, 0, 0).box(2.4, .5, 1, .97).pop(); b.push(0, .4, -.45, 0, -.15).box(2.4, .9, .3, .95).pop(); for (const s of [-1, 1]) b.push(s * 1.2, 0, 0).box(.3, .85, 1, .9).pop(); }, 1.2, .9);
+  P(13, -3.5, -1.2, b => { b.mat('metal', '#e8e0ff').box(.7, 1.1, .6); b.mat('plain', '#8fe0ff', .3).push(0, 1.1, 0).loft([{ y: 0, rx: .12 }, { y: .15, rx: .3 }, { y: .8, rx: .3 }, { y: .9, rx: .2 }], 9).pop(); b.mat('plain', '#ef3e4a').push(.12, .85, .31).box(.08, .1, .08).pop(); }, .5, 2);
+  P(-7.5, -11, .6, b => { b.mat('plank', '#8f5836').push(-.8, -.2, 0).box(.12, 2.4, .12).pop(); b.push(.8, -.2, 0).box(.12, 2.4, .12).pop(); b.mat('neon', '#fff', .9).push(0, 1.1, .08).pic(1.6, 1.1).pop(); b.mat('plank', '#c98d5a').push(0, 1.05, 0).box(1.8, 1.2, .1).pop(); }, .9, 2.2);
+  P(8.5, -10.5, -.7, b => { b.mat('plain', '#2d2550').push(0, .4, 0, .4, .9).torus(.42, .07, 12, 5).pop(); b.push(.9, .35, .3, 1.8, .2).torus(.4, .07, 12, 5).pop(); b.mat('parcel').push(-.9, 0, .2, .5).box(.9, .8, .8, 1, true).pop(); b.push(-.7, .8, .1, .1).box(.5, .5, .5, 1, true).pop(); }, .9, 1);
+  P(4.5, 13.5, 2.9, b => M.lamp(b), .2, 3); P(-4.5, 13.5, 2.9, b => M.lamp(b), .2, 3); P(-9, -5.5, 1, b => M.lamp(b), .2, 3); P(9.5, -5.5, -1, b => M.lamp(b), .2, 3);
+  for (let i = 0; i < 9; i++) { const a = 1 + i * .53, q = 19.2, x = Math.sin(a) * q, z = Math.cos(a) * q; b.mat('plain', i % 2 ? '#ff7a96' : '#e0607e', .06).push(x, phys.H(CX + x, CZ + z) - 3.2, z).blob(1.4 + (i % 3) * .5, 1.1 + (i % 2) * .7, 1.3, i, .12, 1).pop(); }
+  // the throat, and a sign from Health and Safety
+  b.push(0, -.4, -20.4); b.mat('plain', '#1a0614').push(0, 2.6, .2).blob(3, 3.4, .4, 1, 0, 2).pop(); for (let i = 0; i < 12; i++) { const a = i * .5236; b.mat('plain', i % 2 ? '#ff7a96' : '#e0607e', .08).push(Math.sin(a) * 3, 2.6 + Math.cos(a) * 3.4, .3).blob(.95, .95, .8, i, .06, 1).pop(); } b.pop();
+  b.mat('plain', '#5ee6c5', 1).push(0, 7.6, -19.3).box(3.4, 1, .12).pop(); b.mat('plain', '#0d3a34').push(0, 7.7, -19.2).box(3.2, .8, .1).pop(); word(b, 'NOT THE EXIT', 0, 7.86, -19.1, .072, '#5ee6c5', 1); word(b, 'EXIT', 0, 7.7, 20.2, .16, '#ffe27a', 1, Math.PI);
+}
+// block letters, five squares high
+const F = { A: '757755', C: '7447', D: '6556', E: '74647', F: '74644', H: '55755', I: '72227', L: '44447', N: '57755', O: '75557', R: '75665', S: '74717', T: '72222', U: '55557', V: '55552', X: '55255', G: '74557', P: '75744', M: '57755', Y: '55222' }; F.A = '25755'; F.C = '74447'; F.D = '65556';
+export function word(b, s, x, y, z, k, c, glow = 0, ry = 0) { b.mat('plain', c, glow).push(x, y, z, ry); const w = s.length * 4 - 1; for (let i = 0; i < s.length; i++) { const g = F[s[i]]; if (g) for (let j = 0; j < 5; j++) for (let q = 0; q < 3; q++) if (+g[j] >> (2 - q) & 1) b.push((i * 4 + q - w / 2 + .5) * k, (4 - j) * k, 0).box(k, k, k * .6).pop(); } b.pop(); }
+function altar(b) { // a wisdom tooth, on a doormat, on a filing cabinet, on principle
+  b.mat('stone', '#e6dce0').push(0, -.5, 0).cyl(3, 2.7, .75, 10).pop(); b.mat('metal', '#ffd45c', .2).push(0, .25, 0).cyl(2.72, 2.72, .07, 10).pop(); b.mat('cloth', '#8f7bff', .06).push(0, .3, 0).cyl(2.3, 2.2, .08, 10).pop();
+  b.mat('plain', '#fff6dc', .2); for (const s of [-1, 1]) for (const q of [-1, 1]) b.push(s * .42, .36, q * .34, 0, q * -.14, s * .14).loft([{ y: 0, rx: .16 }, { y: .5, rx: .34 }], 6).pop(); b.push(0, .8, 0).loft([{ y: 0, rx: .85, rz: .72 }, { y: .5, rx: 1, rz: .85 }, { y: .85, rx: .95, rz: .8 }], 8).pop(); for (const s of [-1, 1]) for (const q of [-1, 1]) b.push(s * .44, 1.6, q * .36).blob(.46, .3, .4, 3, .04, 1).pop();
+  b.mat('cloth', '#ef3e4a', .1).push(0, 1.78, 0).blob(.62, .16, .5, 2, .05, 1).pop(); b.mat('plank', '#a56534').push(1.95, .1, 1.35, .55).box(.1, 1.2, .1).pop(); b.mat('plain', '#ef3e4a', .15).push(1.95, 1.1, 1.35, .55).box(1.3, .62, .08).pop(); b.push(1.95, 1.1, 1.35, .55); word(b, 'FOR LEASE', 0, .24, .06, .033, '#fff4dc', .5); b.pop();
+}
+export const mouth = {
+  get in() { return !!G.cave; }, get busy() { return !!go; },
+  build() {
+    root = new THREE.Group(); root.position.set(CX, 3, CZ); root.visible = false; G.scene.add(root); const add = (f, shadow = true) => { const m = mesh(f, false, shadow); m.receiveShadow = true; root.add(m); return m; };
+    add(roof, false); add(b => { teeth(b); tongue(b); clutter(b); }); add(altar); phys.cyl(CX, CZ, 2.65, 0, phys.H(CX, CZ) + .3); phys.cyl(CX, CZ, .95, 0, phys.H(CX, CZ) + 2.3); // step up, then the tooth itself
+    uvula = add(b => { b.mat('plain', '#ff7a96', .1).push(0, 0, 0, 0, Math.PI).loft([{ y: 0, rx: .9 }, { y: 1.2, rx: .45 }, { y: 2.6, rx: .5 }, { y: 3.6, rx: .95 }, { y: 4.4, rx: .8 }, { y: 4.8, rx: .25 }], 8).pop(); }); uvula.position.set(0, 13.2, -9);
+    prize = makeGun('house').clone(); prize.scale.setScalar(2.9); root.add(prize); orbit = new THREE.Group(); root.add(orbit); for (let i = 0; i < 6; i++) { const m = i % 2 ? mesh(b => { b.mat('metal', '#ffd45c', .5).push(0, .12, 0, 0, Math.PI / 2).torus(.09, .028, 9, 4).pop(); b.push(0, -.2, 0).box(.045, .26, .045).pop(); b.push(.05, -.19, 0).box(.1, .04, .04).pop(); b.push(.045, -.11, 0).box(.08, .04, .04).pop(); }, false, false) : model(i / 2); m.scale.setScalar(i % 2 ? 1.25 : .15); orbit.add(m); } const g = new THREE.CylinderGeometry(.5, 2.5, 11, 14, 1, true); g.translate(0, 5.5, 0); beam = new THREE.Mesh(g, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: 2, blending: THREE.AdditiveBlending, uniforms: { uT: { value: 0 } }, vertexShader: 'varying vec2 u;void main(){u=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}', fragmentShader: 'uniform float uT;varying vec2 u;void main(){float a=(.05+.3*smoothstep(.3,.75,u.y))*(1.-smoothstep(.85,1.,u.y))*(.75+.25*step(.5,fract(u.x*14.+uT*.12)));gl_FragColor=vec4(1.,.86,.45,a);\n#include <colorspace_fragment>\n}' })); beam.position.y = .4; root.add(beam);
+    hen = makeHen(); hen.position.set(12, phys.H(CX + 12, CZ + 5) - 2.5, 5); hen.rotation.y = -2.4; root.add(hen);
+    const y0 = phys.H(CX, CZ); G.interact.push({ net: 'prize', pos: V(CX, y0 + .3, CZ), r: 3.6, label: 'Take the gun', ok: () => G.cave && !go && !G.save.weapons.includes('house'), fn: () => this.take() });
+    G.interact.push({ net: 'out', pos: at(0, 17.2), r: 3, label: 'Climb back out', ok: () => G.cave && !go, fn: () => this.exit() });
+  },
+  // ------------------------------------------------ in, out and the black bit in between
+  enter() {
+    if (go || G.cave) return; const P = G.player, B = G.hall, f = forward(B.yaw, 0, V()), a = P.pos.clone(), to = V(B.pos.x + f.x * 1.6, B.pos.y + .7, B.pos.z + f.z * 1.6), from = V(B.pos.x + f.x * 9, B.pos.y + 3.2, B.pos.z + f.z * 9), look = V(B.pos.x + f.x * 2, B.pos.y + 1.9, B.pos.z + f.z * 2); if (P.carry) G.absurd.drop(); G.absurd.stop(); B.gape(false); P.vel.set(0, 0, 0); P.yaw = B.yaw + Math.PI;
+    sfx('jump'); P.act = { t: 0, dur: 2.4, lock: 1, safe: 1, step(q) { const u = clamp(q.t / 1.05); P.pos.lerpVectors(a, to, smooth(0, 1, u)); P.pos.y += Math.sin(u * Math.PI) * 1.5; P.vel.set(0, 0, 0); if (!q.g && q.t > 1) { q.g = 1; sfx('gulp', B.pos); } } };
+    camrig.play(9, (k, t) => [from.clone().lerp(V(B.pos.x + f.x * 3.6, B.pos.y + 1.9, B.pos.z + f.z * 3.6), smooth(.5, 1.9, t)), look, 56]); go = { t: 0, in: 1.05, mid: 2.05, swap: () => this.arrive() };
+  },
+  arrive() {
+    const P = G.player; camrig.shot = null; G.cave = true; G.enemies.clear(); G.hall.root.visible = false; root.visible = true; P.act = null; P.pos.copy(at(0, 15)); P.vel.set(0, 0, 0); P.yaw = P.camYaw = Math.PI; P.camPitch = -.06; P.mountNow(); camrig.snap(); G.wild.now(P.pos, 60); G.way = G.way || null; sfx('land'); G.ui.title('INSIDE THE TOWN HALL', 'Please wipe your wheel');
+  },
+  // a guest follows the host in and out
+  guest(v) { G.cave = v; root.visible = v; G.hall.root.visible = !v; if (!v) { G.caveOut = true; G.hall.settle(); } },
+  exit() { if (go) return; sfx('gulp'); G.player.act = { t: 0, dur: 1.5, lock: 1, safe: 1 }; go = { t: 0, in: .1, mid: 1.1, swap: () => { this.leave(); G.ui.toast(G.save.weapons.includes('house') ? '“Keep it. It never fitted anyway.”' : 'He looks relieved.', 2.4); } }; },
+  // put her back on his doorstep
+  leave(silent) { if (go || silent) { go = null; fade = 0; const e = el(); if (e) e.style.opacity = 0; } if (!G.cave) return; G.cave = false; G.caveOut = true; root.visible = false; const B = G.hall, P = G.player, f = forward(B.yaw, 0, V()); B.root.visible = true; if (silent) return; B.gape(true); P.act = null; const x = B.pos.x + f.x * 6.4, z = B.pos.z + f.z * 6.4; P.pos.set(x, phys.ground(x, z, B.pos.y + 1, .6), z); P.vel.set(f.x * 5, 4, f.z * 5); P.yaw = P.camYaw = B.yaw; P.mountNow(); P.vel.set(f.x * 5, 4, f.z * 5); P.grounded = false; camrig.snap(); G.wild.now(P.pos, 120); sfx('jump'); },
+  take() {
+    const P = G.player, p = V(CX, 3 + 2.7, CZ); P.vel.set(0, 0, 0); P.yaw = Math.atan2(CX - P.pos.x, CZ - P.pos.z); P.act = { t: 0, dur: 1.1, lock: 1, safe: 1, hands: 1, pose(a, R) { const u = Math.sin(clamp(a.t / 1.1) * Math.PI); R.set('shL', -2.6 * u, 0, .3).set('shR', -2.6 * u, 0, -.3); } }; camrig.cine({ dur: 2.4, dist: 3.4, fov: 52, side: .2, pitch: .08 }); sfx('seal'); sfx('win'); fx.confetti(p, 80, 11); fx.ring(p, 6, '#ffd45c', .7, 3); fx.shake(.4); fx.text(p, 'YOU ARE A LANDLORD', 'big gold huge');
+    G.after(.7, () => { if (!G.player.dead) { P.give('house'); quietLoot(); G.saveNow(); } });
+  },
+  update(dt) {
+    if (go) { const o = go; o.t += dt; if (!o.done) { fade = smooth(o.in, o.mid - .15, o.t); if (o.t >= o.mid) { o.done = 1; o.swap(); fade = 1; } } else { fade = 1 - smooth(o.mid + .25, o.mid + 1.1, o.t); if (o.t > o.mid + 1.1) { fade = 0; if (go === o) go = null; } } const e = el(); if (e) e.style.opacity = Math.round(fade * 8) / 8; if (!go && e) e.style.opacity = 0; }
+    if (!G.cave) return; const t = G.time, have = G.save.weapons.includes('house') || G.player.guns.house; prize.visible = !have; beam.visible = !have; orbit.visible = !have; orbit.children.forEach((m, i) => { const a = t * .8 + i * 1.0472; m.position.set(Math.sin(a) * 1.75, 3.15 + Math.sin(t * 2 + i * 2) * .22, Math.cos(a) * 1.75); m.rotation.y = i % 2 ? t * 3 : a; }); prize.position.set(0, 3.25 + Math.sin(t * 1.7) * .14, 0); prize.rotation.set(.12, t * .9, 0); beam.material.uniforms.uT.value = t; uvula.rotation.set(Math.sin(t * .9) * .09, 0, Math.sin(t * 1.3) * .12); hen.flap(Math.max(0, Math.sin(t * .7) - .9) * 4, t * 30); hen.head.rotation.x = Math.sin(t * 2.2) > .8 ? .7 : 0;
+    if (!have && Math.random() < dt * 9) { const a = rand(6.28), q = rand(.4, 1.6); fx.one({ p: V(CX + Math.sin(a) * q, 5, CZ + Math.cos(a) * q), v: V(0, 1.1, 0), c: '#ffe27a', s0: .1, s1: .02, life: 1.5, sh: SH.star, add: 1 }); }
+    drip -= dt; if (drip < 0) { drip = rand(.5, 1.6); const a = rand(6.28), q = rand(4, 16), p = V(CX + Math.sin(a) * q, 12, CZ + Math.cos(a) * q); fx.one({ p, v: V(0, -3, 0), g: 14, c: '#ffd0e0', s0: .14, s1: .1, life: .85 }); if (Math.random() < .5) sfx('drip', p, .5); }
+  },
+};
+const quietLoot = () => import('./weapons.js').then(({ WEAPONS: W }) => G.ui.loot(W.house.name, W.house.type, W.house.tip, 'house'));

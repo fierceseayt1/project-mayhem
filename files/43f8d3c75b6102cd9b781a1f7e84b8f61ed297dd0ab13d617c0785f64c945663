@@ -1,0 +1,152 @@
+// Dying, in the ways people really come off a unicycle. Slow: the wheel squirts out in front and you sit down
+// backwards, legs in the air. Fast: the wheel stops, you do not, and you superman onto your chest.
+// Then the screen goes black, the Game Over song plays, GAME OVER lands, and the way back pops up.
+import * as THREE from 'three';
+import { G, clamp, lerp, damp, V, rand } from './core.js';
+import { sfx } from './audio.js';
+import { fx, SH } from './fx.js';
+import { phys } from './physics.js';
+import { camrig } from './camera.js';
+
+const PI = Math.PI, HIP = .93, GRAV = 13, X = V(1, 0, 0), Y = V(0, 1, 0), Z = V(0, 0, 1), FIGHT = 1.6;
+const qa = new THREE.Quaternion(), qb = new THREE.Quaternion(), a1 = V(), a2 = V(), a3 = V(), a4 = V();
+const ease = x => { x = clamp(x); return x * x * (3 - 2 * x); };
+const gy = (x, z, y) => Math.max(phys.ground(x, z, y + .8, .3), phys.water - .35);
+const ypr = (out, y, p, r) => out.setFromAxisAngle(Y, y).multiply(qb.setFromAxisAngle(X, p)).multiply(qb.setFromAxisAngle(Z, r));
+const fwd = (yaw, o = V()) => o.set(Math.sin(yaw), 0, Math.cos(yaw));
+let timers = [];
+const el = () => document.getElementById('go');
+
+// ---------------------------------------------------------------- joints on springs, so limbs lag, overshoot and flop
+function springs(R, D, dt) {
+  const n = Math.max(1, Math.ceil(dt * 120)), h = dt / n;
+  for (const k in R.b) {
+    const c = R.cur[k], t = R.tgt[k], v = D.v[k] ||= V(), core = k === 'spine' || k === 'chest' || k === 'hips', K = D.stiff * (core ? 1.4 : k.startsWith('pony') || k.startsWith('scarf') ? .5 : 1), C = 2 * D.zeta * Math.sqrt(K);
+    for (let i = 0; i < n; i++) { v.x += ((t.x - c.x) * K - v.x * C) * h; v.y += ((t.y - c.y) * K - v.y * C) * h; v.z += ((t.z - c.z) * K - v.z * C) * h; c.addScaledVector(v, h); }
+    if (k === 'knL' || k === 'knR') { if (c.x < 0) { c.x = 0; v.x *= -.3; } } if (k === 'elL' || k === 'elR') { if (c.x > 0) { c.x = 0; v.x *= -.3; } }
+    R.b[k].rotation.set(c.x, c.y, c.z);
+  }
+  R.hipOff.lerp(R.hipT, 1 - Math.exp(-14 * dt)); R.b.hips.position.copy(R.rest.hips).add(R.hipOff);
+}
+const kick = (D, k, x, y = 0, z = 0) => { const v = D.v[k] ||= V(); v.x += x; v.y += y; v.z += z; };
+const unwind = R => { for (const k of ['shL', 'shR']) R.cur[k].x = Math.atan2(Math.sin(R.cur[k].x), Math.cos(R.cur[k].x)); };
+
+// ---------------------------------------------------------------- the unicycle once nobody is on it: a small rigid body
+function loose(m, vel, spin) {
+  const com = V(0, (m.R + m.seat) * .5, 0), pts = [V(0, m.seat, .13), V(0, m.seat, -.13), V(.17, m.R, 0), V(-.17, m.R, 0)]; for (let i = 0; i < 10; i++) { const a = i / 10 * PI * 2; pts.push(V(0, m.R - Math.cos(a) * m.R, Math.sin(a) * m.R)); }
+  return { com, pts: pts.map(p => p.sub(com)), p: com.clone().applyQuaternion(m.quaternion).add(m.position), q: m.quaternion.clone(), v: vel, w: spin, hitT: 0 };
+}
+function stepLoose(U, m, dt) {
+  const n = Math.max(1, Math.ceil(dt * 240)), h = dt / n, inv = 1 / .11; U.hitT -= dt;
+  for (let s = 0; s < n; s++) {
+    U.v.y -= GRAV * h; U.p.addScaledVector(U.v, h); const w = U.w.length(); if (w > 1e-4) U.q.premultiply(qa.setFromAxisAngle(a1.copy(U.w).divideScalar(w), w * h)).normalize();
+    const g = s === 0 ? U.g = gy(U.p.x, U.p.z, U.p.y - .3) : U.g; let deep = 0;
+    for (const p of U.pts) {
+      const r = a1.copy(p).applyQuaternion(U.q), y = U.p.y + r.y - g; if (y >= 0) continue; deep = Math.max(deep, -y);
+      const vp = a2.crossVectors(U.w, r).add(U.v); if (vp.y >= 0) continue; const hard = -vp.y, rc = a3.crossVectors(r, Y), j = -(1 + (hard > .8 ? .42 : 0)) * vp.y / (1 + rc.lengthSq() * inv);
+      U.v.y += j; U.w.addScaledVector(rc, j * inv); const tx = a3.set(vp.x, 0, vp.z), tl = tx.length(); if (tl > .01) { const f = Math.min(tl * .3, j * .45); tx.multiplyScalar(-f / tl); U.v.add(tx); U.w.addScaledVector(a4.crossVectors(r, tx), inv); }
+      if (hard > 1.6 && U.hitT <= 0) { U.hitT = .16; sfx('clang', U.p, clamp(hard / 5, .25, .9)); fx.dust(a4.set(U.p.x, g, U.p.z).clone(), 4); }
+    }
+    if (deep > 0) { U.p.y += deep * .5; U.w.multiplyScalar(1 - 2.2 * h); U.v.x *= 1 - 1.6 * h; U.v.z *= 1 - 1.6 * h; if (U.v.length() + U.w.length() * .3 < .35) { U.w.multiplyScalar(1 - 9 * h); U.v.multiplyScalar(1 - 5 * h); } }
+  }
+  if (phys.push(a4.copy(U.p).setY(U.g), .3, .8, .3)) { U.p.x = a4.x; U.p.z = a4.z; U.v.x *= -.4; U.v.z *= -.4; }
+  m.quaternion.copy(U.q); m.position.copy(a1.copy(U.com).applyQuaternion(U.q).negate().add(U.p));
+}
+
+// ---------------------------------------------------------------- setup
+function begin(P) {
+  const D = P.dying, R = P.rig, S = P.spill, g = P.group; g.updateMatrixWorld(true);
+  Object.assign(D, { ready: true, ph: 'fight', st: 0, v: {}, stiff: 170, zeta: .5, wm: 0, osc: 0, yaw: P.yaw, pitch: 0, roll: 0, H: R.pos('hips', V()), vel: V(), q0: g.quaternion.clone(), p0: g.position.clone(), blend: 0, beat: 0, m: (S ? P.cyc : P.ride)?.model, c: S ? P.cyc : P.ride });
+  if (D.m) { D.uq0 = D.m.quaternion.clone(); D.up0 = D.m.position.clone(); }
+  const f = fwd(D.yaw), along = P.vel.x * f.x + P.vel.z * f.z; D.speed = along; D.front = !!S || along > 3.6; D.T = D.m && !S ? (D.front ? FIGHT * .8 : FIGHT) : .3; unwind(R);
+  if (S) { // already coming down face first: carry on from the landing
+    D.yaw = D.fallYaw = S.lay; D.pitch = 1.5; D.U = loose(D.m, S.C.clone().sub(S.from).setY(0).multiplyScalar(1.6).add(V(0, .8, 0)), V(rand(-3, 3), 3, D.side * 4)); slam(P, D, fwd(D.yaw).multiplyScalar(1.6));
+  } else { kick(D, 'spine', -9); kick(D, 'head', 14); kick(D, 'shL', -14, 0, 6); kick(D, 'shR', -14, 0, -6); if (D.m) sfx('teeter', P.pos); }
+}
+// a direction to fall in that is not through a wall
+function pickFall(D) {
+  const s = D.front ? 1 : -1, need = D.front ? 3.4 : 2; let best = D.yaw, top = -1;
+  for (const o of [0, .5, -.5, 1, -1, 1.6, -1.6]) { const f = fwd(D.yaw + o, a1).multiplyScalar(s), h = phys.ray(a2.copy(D.H), f, need, false), r = h.hit ? h.t : need, sc = r - Math.abs(o) * .5; if (sc > top) { top = sc; best = D.yaw + o; D.room = r; } } return best;
+}
+const slopeAt = D => { const f = fwd(D.yaw, a1).multiplyScalar(D.front ? 1 : -1), y = D.H.y; return clamp(Math.atan2(gy(D.H.x + f.x * .7, D.H.z + f.z * .7, y) - gy(D.H.x - f.x * .7, D.H.z - f.z * .7, y), 1.4), -.5, .5); };
+const flatPitch = D => D.front ? PI / 2 - slopeAt(D) - .04 : -(PI / 2 - slopeAt(D) - .4);
+
+function launch(P, D) { // the moment it is lost
+  D.ph = 'air'; D.st = 0; D.fallYaw = pickFall(D); D.p1 = D.pitch; D.r1 = D.roll; D.y1 = D.yaw; unwind(P.rig); const f = fwd(D.yaw), side = a3.set(f.z, 0, -f.x).multiplyScalar(D.side).clone(), vy = D.m ? (D.front ? 2.5 : 2.7) : 2, run = D.front ? Math.min(2.8 + D.speed * .22, Math.max(.4, (D.room - 1.1) / .95)) : -Math.min(1.1, Math.max(.2, (D.room - 1) / .8));
+  fwd(D.fallYaw, D.vel).multiplyScalar(run).setY(vy); const floor = gy(D.H.x + D.vel.x * .5, D.H.z + D.vel.z * .5, P.pos.y) + .17, drop = D.H.y - floor; D.air = (vy + Math.sqrt(vy * vy + 2 * GRAV * Math.max(0, drop))) / GRAV;
+  if (D.m) { const v = D.front ? f.clone().multiplyScalar(-1.7).addScaledVector(side, 1).setY(2.4) : f.clone().multiplyScalar(4.4).addScaledVector(side, .9).setY(2.1), w = side.clone().multiplyScalar(D.side).multiplyScalar(D.front ? -7 : -6).addScaledVector(f, -D.side * 2.4).add(V(0, D.side * 2.5, 0)); D.U = loose(D.m, v, w); D.spin = D.front ? 4 : 26; sfx('squeak', P.pos); }
+  P.vel.set(0, 0, 0); sfx('whistle'); fx.dust(P.pos.clone(), 5);
+}
+function slam(P, D, v) { // first contact
+  D.ph = 'slam'; D.st = 0; D.vel.copy(v || D.vel).multiplyScalar(D.front ? .8 : .75).setY(D.front ? 1.5 : 1.9); D.pitch = flatPitch(D); D.yaw = D.fallYaw; D.p1 = D.pitch; D.stiff = 120; D.zeta = .32;
+  sfx('faceplant', D.H); fx.shake(.65); G.hitstop = .07; const p = a4.copy(D.H).setY(D.H.y - .1).clone(); fx.dust(p, 9, '#e8d8b0', 5); fx.papers(p, 5, 4); fx.burst(p.clone().setY(p.y + .4), 8, { c: '#ffd45c', sp: 3.2, up: 2, sh: SH.star, s0: .26, life: .7 }); if (navigator.vibrate) try { navigator.vibrate(60); } catch { }
+  if (D.front) { kick(D, 'thL', 16); kick(D, 'thR', 12); kick(D, 'knL', 16); kick(D, 'knR', 20); kick(D, 'head', -16); kick(D, 'shL', -8, 0, 8); kick(D, 'shR', -8, 0, -8); } else { kick(D, 'thL', -17, 0, 4); kick(D, 'thR', -14, 0, -5); kick(D, 'knL', -10); kick(D, 'head', -20); kick(D, 'shL', -10, 0, 12); kick(D, 'shR', -10, 0, -12); }
+}
+const thud = (D, a) => { sfx('land', D.H, a); fx.dust(D.H.clone().setY(D.H.y - .12), Math.round(5 * a), '#e8d8b0', 3.4); fx.shake(.22 * a); };
+
+// ---------------------------------------------------------------- every frame
+export function pose(P, rdt) {
+  const D = P.dying, R = P.rig; if (!D.ready) begin(P); if (D.ph === 'air' && D.st < D.air * .5 && D.st > D.air * .12) rdt *= .38; // hang there just long enough to regret it
+  const dt = Math.min(rdt, .05), T = D.t += dt, g = P.group, m = D.m; D.st += dt; D.blend = Math.min(1, D.blend + dt / .16); R.clear(); let pin = 0;
+  if (D.ph === 'fight') {
+    const w = clamp(D.st / D.T), late = ease((D.st - (D.T - .32)) / .32), A = .1 + w * .34, was = Math.sin(D.osc); D.osc += dt * (7 + w * 5.5); const s = Math.sin(D.osc), lag = Math.sin(D.osc - .9), sd = Math.sin(D.osc * .62 + 1) * D.side; if (was * s < 0) { sfx(Math.random() < .5 ? 'teeter' : 'squeak', P.pos); fx.dust(P.pos.clone(), 1); }
+    // the wheel saws back and forth underneath while the body bends the other way to stay over it
+    const L = D.front ? 1 : -1, up = lerp(s * A, L * .62, late), ur = lerp(sd * A * .55, D.side * .2, late), off = lerp(s * A * -.75, D.front ? -.05 : .5, late); D.pitch = lerp(-lag * A * 1.15 + .06, D.front ? .55 : -.12, late); D.roll = -sd * A * .8 * (1 - late); D.yaw = P.yaw + Math.sin(D.osc * .5) * .3 * w * (1 - late);
+    if (m) { const f = fwd(P.yaw, a1); m.visible = true; m.position.copy(P.pos).addScaledVector(f, off); m.position.y = Math.max(P.pos.y, P.grounded ? gy(m.position.x, m.position.z, P.pos.y) : -99); ypr(m.quaternion, D.yaw, up, ur); const px = off - (D.off || 0); D.off = off; D.c.roll += px / m.R + D.speed * Math.exp(-3 * D.st) * dt / m.R; m.wheel.rotation.x = D.c.roll; if (D.blend < 1) { m.quaternion.slerp(D.uq0, 1 - ease(D.blend)); }
+      m.updateMatrixWorld(true); D.H.set(0, m.seat, 0).applyQuaternion(m.quaternion).add(m.position); D.H.y += .02; pin = 1 - late;
+    } else D.H.lerp(a1.copy(P.pos).setY(P.pos.y + HIP - .12 * late), 1 - Math.exp(-14 * dt));
+    // big windmilling arms, chest folding, head whipping round to see where it is going to hurt
+    D.wm += dt * (6 + 15 * w) * (D.front ? 1 : -1); const jolt = Math.exp(-D.st * 7); D.stiff = 330; D.zeta = .7;
+    R.set('hips', .1).set('spine', lag * A * .9 - jolt * .5 + .12, 0, sd * A * 1.1).set('chest', lag * A * .8, sd * .35 * w, sd * A * .7).set('head', -.15 - lag * .5 * w, Math.sin(T * 6.5) * .55 * w, -sd * .35).set('shL', D.wm, 0, 1.05 + .3 * s).set('elL', -.45 - .35 * Math.sin(D.wm)).set('shR', D.wm + PI * .8, 0, -1.05 + .3 * s).set('elR', -.45 - .35 * Math.cos(D.wm));
+    R.set('thL', -1.05, 0, .1).set('knL', 1.1).set('thR', -1.05 - .5 * late, 0, -.1 - .7 * late).set('knR', 1.1 - .5 * late); if (D.st >= D.T && (P.grounded || D.st > 3)) launch(P, D);
+  } else if (D.ph === 'air') {
+    const k = clamp(D.st / D.air), e = Math.pow(k, 1.35), run = Math.sin(T * 26); D.vel.y -= GRAV * dt; D.H.addScaledVector(D.vel, dt); D.pitch = lerp(D.p1, flatPitch(D), e); D.roll = lerp(D.r1, D.side * .12, e); D.yaw = lerp(D.y1, D.fallYaw, ease(k)); D.stiff = 230; D.zeta = .5;
+    if (D.front) R.set('spine', -.3).set('chest', -.2).set('head', -.75, run * .12).set('shL', -2.5 + run * .55, 0, .55).set('shR', -2.5 - run * .55, 0, -.55).set('elL', -.25).set('elR', -.25).set('thL', .15 + run * .55, 0, .16).set('thR', .15 - run * .55, 0, -.16).set('knL', .8 - run * .5).set('knR', .8 + run * .5);
+    else R.set('spine', .45).set('chest', .3).set('head', .5, run * .1).set('shL', -1.5 + run * .7, 0, .8).set('shR', -1.5 - run * .7, 0, -.8).set('elL', -.3).set('elR', -.3).set('thL', -1.45 + run * .5, 0, .22).set('thR', -1.45 - run * .5, 0, -.3).set('knL', .55 - run * .4).set('knR', .55 + run * .4);
+    if (D.H.y <= gy(D.H.x, D.H.z, D.H.y) + .17 || D.st > 3) { D.H.y = Math.max(D.H.y, gy(D.H.x, D.H.z, D.H.y) + .17); slam(P, D); }
+  } else {
+    const fl = gy(D.H.x, D.H.z, D.H.y) + (D.front ? .17 : .11), s = D.st, flat = flatPitch(D); D.vel.y -= GRAV * dt; D.H.addScaledVector(D.vel, dt); if (D.H.y < fl) { D.H.y = fl; if (D.vel.y < -1 && D.beat < 1) { D.beat = 1; thud(D, .9); D.vel.y *= -.28; if (D.front) { kick(D, 'head', -5); } else kick(D, 'thL', -4); } else D.vel.y = 0; const v = Math.hypot(D.vel.x, D.vel.z), nv = Math.max(0, v - (D.front ? 4.2 : 6) * dt); if (v > 0) { D.vel.x *= nv / v; D.vel.z *= nv / v; } if (nv > .5 && Math.random() < dt * 22) fx.dust(D.H.clone().setY(fl - .12), 1); }
+    phys.push(a4.copy(D.H).setY(fl - .1), .3, .6, .3); D.H.x = a4.x; D.H.z = a4.z;
+    // momentum keeps going: feet over the head, then everything drops
+    const face = a2.set(1, 0, 0).applyQuaternion(g.quaternion).dot(a3.copy(G.camera.position).sub(D.H)) < 0 ? -1 : 1; D.face ??= face; const over = Math.sin(clamp(s / .62) * PI), lie = ease((s - .5) / .3), hand = ease((s - 1.15) / .28) * (1 - clamp((s - 1.95) / .07)), out = clamp((s - 1.95) / .07), sh = Math.sin(T * 38) * .07 * hand; D.pitch = damp(D.pitch, flat + (D.front ? .62 : -.42) * over, 22, dt); D.H.y = Math.max(D.H.y, fl + (D.front ? .24 : .1) * over); D.roll = damp(D.roll, D.side * .1, 8, dt); D.stiff = s < .5 ? 95 : hand > .02 ? 120 : 75; D.zeta = s < .5 ? .4 : .42;
+    if (D.front) R.set('spine', -.12 - .35 * over).set('chest', -.1 - .2 * over).set('head', -.3 * (1 - lie) - .55 * hand, D.face * (1.15 * lie - .3 * hand), 0).set('shL', -.35, 0, lerp(2.3, 1.95, lie)).set('elL', -.9 * lie).set('shR', lerp(-.35, -4.1, hand) + sh, 0, lerp(-2.1, -.25, hand)).set('elR', -.7 * lie * (1 - hand)).set('thL', .75 * over + .04, 0, .3 * lie).set('knL', 1.5 * over + .1).set('thR', .5 * over - .45 * lie * (1 - out * .4), 0, -.5 * lie).set('knR', 1.7 * over + 1.05 * lie);
+    else R.set('spine', .15 * over - .03).set('chest', .1 * over + .16 * hand).set('head', .1 + .5 * hand, D.face * .8 * lie * (1 - hand * .5) , 0).set('shL', -.12, .85 * lie, lerp(2.2, 1.5, lie)).set('elL', -.25).set('shR', lerp(-.12, -1.55, hand) + sh, -.85 * lie * (1 - hand), lerp(lerp(-2.2, -1.75, lie), -.12, hand)).set('elR', lerp(-.4, -.12, hand)).set('thL', -1.75 * over * (1 - lie) + .34 * lie, 0, .3).set('knL', .35 * over + .05).set('thR', -1.5 * over * (1 - lie) + lie * lerp(-.7, .15, out), 0, -.3).set('knR', .7 * over + 1.5 * lie * (1 - out * .7));
+    if (out && D.beat < 2) { D.beat = 2; thud(D, .55); if (D.front) kick(D, 'shR', 6); } if (s > .45 && (D.star = (D.star || 0) - dt) < 0) { D.star = .045; const h = R.pos('head', a1), a = T * 7; fx.one({ p: a2.set(h.x + Math.sin(a) * .36, h.y + .38, h.z + Math.cos(a) * .36), c: '#ffd45c', s0: .11, life: .2, sh: SH.star }); }
+    if (s > 2.6) death.black();
+  }
+  // hair and scarf stream away from wherever she is going
+  const sv = clamp((D.ph === 'air' ? D.vel.y * -.35 : 0) + .3, -.6, 1.6); R.set('pony', sv + Math.sin(T * 13) * .12).set('scarf1', sv).set('scarf2', sv * .5); springs(R, D, dt);
+  const place = () => { ypr(g.quaternion, D.yaw, D.pitch, D.roll); if (D.blend < 1) g.quaternion.slerp(D.q0, 1 - ease(D.blend)); g.position.copy(D.H).sub(a1.set(0, HIP, 0).add(R.hipOff).applyQuaternion(g.quaternion)); g.updateMatrixWorld(true); }; place();
+  if (D.ph !== 'fight') { // nothing sinks into the ground: lift the body off its head and backpack, and lay hands and feet on top
+    let lift = 0; for (const [b, y, z, r] of [['head', .14, 0, .13], ['chest', .05, -.27, .06], ['chest', .1, .12, .03]]) { R.b[b].localToWorld(a1.set(0, y, z)); lift = Math.max(lift, gy(a1.x, a1.z, D.H.y) + r - a1.y); } if (lift > 0) { g.position.y += lift; g.updateMatrixWorld(true); }
+    for (const [u, l, e, r, z] of [['shL', 'elL', 'haL', .05, -1], ['shR', 'elR', 'haR', .05, -1], ['thL', 'knL', 'ftL', .07, 1], ['thR', 'knR', 'ftR', .07, 1]]) { R.pos(e, a1); const f = gy(a1.x, a1.z, D.H.y) + r; if (a1.y < f) { a1.y = f; const arm = u[0] === 's'; R.ik(u, l, a1.clone(), V(0, 0, z).applyQuaternion(g.quaternion), arm ? R.s.ua : R.s.th, arm ? R.s.fa : R.s.sh); } }
+    g.updateMatrixWorld(true);
+  } else if (m && pin > .02) for (const s of [-1, 1]) { const S = s > 0 ? 'L' : 'R'; a1.set(s * .15, s * .15 + .07, 0); m.wheel.localToWorld(a1); a1.lerp(R.pos('ft' + S, a2), 1 - pin); R.ik('th' + S, 'kn' + S, a1.clone(), fwd(D.yaw, V()).setY(.35), R.s.th, R.s.sh); }
+  if (D.U) { stepLoose(D.U, m, dt); D.spin = (D.spin ?? 8) * Math.exp(-dt * .7); D.c.roll += D.spin * dt; m.wheel.rotation.x = D.c.roll; m.visible = true; } if (m) m.updateMatrixWorld(true);
+  g.updateMatrixWorld(true); if (P.gunRoot) P.gunRoot.visible = false; P.holster = true; P.muzzle.copy(P.pos).setY(P.pos.y + 1);
+  // colleagues step back so she can have her moment
+  const cam = G.camera.position; for (const e of G.enemies.list) { if (e.dead) continue; const dx = cam.x - D.H.x, dz = cam.z - D.H.z, ll = dx * dx + dz * dz || 1, k = clamp(((e.pos.x - D.H.x) * dx + (e.pos.z - D.H.z) * dz) / ll), nx = e.pos.x - D.H.x - dx * k, nz = e.pos.z - D.H.z - dz * k, d = Math.hypot(nx, nz) || .01, r = 2.5; if (d < r) { const s = Math.min(r - d, 5.5 * rdt) / d; e.pos.x += nx * s; e.pos.z += nz * s; } }
+}
+
+function zoom(P) { // swing round to the side, where a fall reads best, and close in
+  const from = G.camera.position.clone(), fov0 = Math.min(G.camera.fov, 66), at = V(P.pos.x, P.pos.y + 1.2, P.pos.z), look0 = at.clone().addScaledVector(G.camera.getWorldDirection(V()), 2); let ang = null, best = -1e9;
+  const yaw = P.spill ? P.spill.lay : P.yaw, cur = Math.atan2(from.x - at.x, from.z - at.z); for (const o of [1.05, -1.05, 1.45, -1.45, .65, -.65, 1.9, -1.9]) { const d = fwd(yaw + o), r = phys.ray(at, d, 4.6), turn = Math.abs(Math.atan2(Math.sin(yaw + o - cur), Math.cos(yaw + o - cur))); let sc = (r.hit ? r.t : 4.6) * 1.2 - turn * .35 - Math.abs(Math.abs(o) - 1.05); for (const e of G.enemies.list) if (!e.dead && (e.pos.x - at.x) * d.x + (e.pos.z - at.z) * d.z > 0 && Math.hypot(e.pos.x - at.x, e.pos.z - at.z) < 5) sc -= .6; if (sc > best) { best = sc; ang = yaw + o; } }
+  let last = 0, use = null; camrig.play(1e9, (k, t) => {
+    const D = P.dying || {}, dt = Math.min(.1, t - last); last = t; const down = D.ph === 'slam', H = D.H || P.pos, k1 = 1 - Math.exp(-(down ? 7 : 9) * dt); at.x += (H.x - at.x) * k1; at.z += (H.z - at.z) * k1; at.y += ((D.H ? H.y : P.pos.y + 1) + (down ? .12 : .1) - at.y) * k1;
+    const late = down ? ease(D.st / 2.3) : 0, want = lerp(lerp(4.1, 3.5, ease(t / 1.8)), 2.35, late), dir = fwd(ang + t * .05).setY(lerp(.16, .42, down ? ease(D.st / .8) : 0)).normalize(), r = phys.ray(at, dir, want + .3), room = r.hit ? Math.max(.9, r.t - .3) : want; use = use === null || room < use ? room : use + (room - use) * (1 - Math.exp(-5 * dt)); const b = ease(t / .75);
+    return [from.clone().lerp(at.clone().addScaledVector(dir, use), b), look0.clone().lerp(at, ease(t / .4)), lerp(fov0, lerp(50, 44, late), b)];
+  });
+  camrig.shot.noSkip = true;
+}
+
+export const death = {
+  start(src) { this.stop(); this.src = src; const P = G.player; G.goMusic = false; document.body.classList.add('dying'); zoom(P); timers.push(setTimeout(() => this.black(), 9000)); },
+  black() { // she has stopped moving
+    if (this.dark || G.mode !== 'dead') return; this.dark = true; const o = el(), at = (s, fn) => timers.push(setTimeout(() => { if (G.mode === 'dead') fn(); }, s * 1000)); o.classList.add('black'); G.goMusic = true;
+    at(2.6, () => { o.classList.add('title'); });
+    at(2.9, () => { sfx('boom'); sfx('cannon'); o.classList.add('shake'); if (navigator.vibrate) try { navigator.vibrate(120); } catch { } });
+    at(3.7, () => o.classList.add('taunt'));
+    at(5.6, () => { o.classList.add('done'); G.ui.dead(this.src); });
+  },
+  stop() { this.dark = false; timers.forEach(clearTimeout); timers = []; G.goMusic = false; document.body.classList.remove('dying'); const o = el(); if (o) o.className = ''; if (camrig.shot?.noSkip) camrig.shot = null; },
+};

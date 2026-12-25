@@ -1,0 +1,24 @@
+// Stop-motion: everyone holds each pose for a beat, then jumps to the next. Only what is drawn is held. Travel, aiming, hits and
+// the camera all run at full speed underneath, so it looks choppy without feeling choppy.
+import * as THREE from 'three';
+import { G } from './core.js';
+const BEATS = { choppy: 10, very: 6 }, held = new WeakMap(), out = [], pool = []; let ph = 0;
+const snap = o => ({ o, p: new THREE.Vector3(), q: new THREE.Quaternion(), s: new THREE.Vector3() });
+const read = (h, base) => { h.p.copy(h.o.position); if (base) h.p.sub(base); h.q.copy(h.o.quaternion); h.s.copy(h.o.scale); };
+function actor(key, beat, base, roots, parts) {
+  let A = held.get(key); if (!A) held.set(key, A = { t: -1, ph: (ph += .37) % 1, m: new Map() }); const t = Math.floor(G.rt * beat + A.ph), fresh = t !== A.t; A.t = t;
+  const one = (o, b) => { if (!o) return; let h = A.m.get(o); if (!h) { A.m.set(o, h = snap(o)); read(h, b); } else if (fresh || A.n !== h.n) read(h, b); h.n = A.n + 1;
+    const r = pool.pop() || snap(o); r.o = o; read(r); out.push(r); o.position.copy(h.p); if (b) o.position.add(b); o.quaternion.copy(h.q); o.scale.copy(h.s); };
+  A.n = (A.n || 0); for (const o of roots) one(o, base); for (const o of parts) one(o); A.n++;
+}
+const bones = r => r.bl ||= Object.values(r.b);
+export const chop = {
+  hold() { // just before drawing
+    const beat = BEATS[G.save.set.anim]; if (!beat) return; const P = G.player, B = G.boss;
+    if (P && !P.hidden) { const c = P.ride || P.cyc, q = P.carry; const T = P.inCannon; actor(P, beat, P.pos, [P.group, c?.model, q?.mesh, T?.g], [T?.tube, ...bones(P.rig), c?.model.wheel, P.gunRoot, P.gunIn, q?.mesh.head, ...(q?.mesh.wings || [])]); }
+    for (const e of G.enemies.list) if (!e.ghost && e.root.visible) actor(e, beat, e.pos, [e.root], bones(e.rig));
+    if (B?.awake && B.root) actor(B, beat, B.pos, [B.root, B.cyc], [...bones(B.rig), B.cyc?.wheel]); for (const a of G.actors) actor(a, beat, a.pos, a.roots, a.parts);
+    for (const q of G.absurd?.props || []) if (q.kind === 'hen' && q.live && !q.held && q.mesh.visible) actor(q, beat, q.pos, [q.mesh], [q.mesh.head, ...q.mesh.wings]);
+  },
+  release() { for (const r of out) { r.o.position.copy(r.p); r.o.quaternion.copy(r.q); r.o.scale.copy(r.s); pool.push(r); } if (out.length) G.player?.group.updateMatrixWorld(true); out.length = 0; },
+};

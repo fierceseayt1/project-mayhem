@@ -1,0 +1,43 @@
+// The Mortgage Launcher's ammunition: affordable housing, delivered at 27 metres a second.
+import * as THREE from 'three';
+import { G, V, rand, pick, clamp, emit, smooth } from './core.js';
+import { phys } from './physics.js';
+import { combat } from './combat.js';
+import { fx, SH } from './fx.js';
+import { sfx } from './audio.js';
+import { mesh } from './characters.js';
+import * as M from './models.js';
+const MAX = 7, STAY = 16, live = [], kinds = [];
+const door = (b, x, z, c) => { b.mat('door', c || '#ffffff').push(x, 0, z).box(.62, 1.15, .1, 1, true).pop(); b.mat('plank', '#8f5836').push(x, -.05, z + .25).box(.9, .16, .5).pop(); };
+const chimney = (b, x, y, z) => { b.mat('stone', '#e8a07c').push(x, y, z).box(.42, 1.1, .42, .92).pop(); b.mat('stone', '#9a90a0').push(x, y + 1.05, z).box(.5, .14, .5).pop(); };
+const plinth = (b, w, d) => { b.mat('field', '#8fd650').push(0, -.16, 0).loft([{ y: 0, rx: w * .62, rz: d * .66 }, { y: .2, rx: w * .58, rz: d * .62 }], 9).pop(); b.mat('rock', '#a5702f').push(0, -1.1, 0).loft([{ y: 0, rx: .15 }, { y: .5, rx: w * .38, rz: d * .42 }, { y: .96, rx: w * .6, rz: d * .64 }], 9).pop(); }; // pulled up by the roots
+// w, d: footprint; h: walls; top: ridge
+const PLANS = [
+  { w: 2.7, d: 2.3, h: 1.75, top: 3.05, f(b) { plinth(b, 2.7, 2.3); b.mat('plaster', '#fff2d8').box(2.7, 1.8, 2.3, 1.02); b.push(0, 1.75, 0); M.gableRoof(b, 2.8, 1.25, 2.4, .28, '#ff8142'); b.pop(); b.mat('plaster', '#fff2d8'); for (const s of [-1, 1]) b.tri(V(s * 1.36, 1.7, -1.15), V(s * 1.36, 1.7, 1.15), V(s * 1.36, 2.9, 0), null, V(0, 1.7, 0)); door(b, -.55, 1.17); M.windowBox(b, .6, .75, 1.18, 0, .72, .7, 1, true); for (const s of [-1, 1]) M.windowBox(b, s * 1.37, .75, 0, s * Math.PI / 2, .7, .7, 1); chimney(b, .8, 2.1, -.35); } },
+  { w: 1.8, d: 1.8, h: 3.3, top: 4.5, f(b) { plinth(b, 1.8, 1.8); b.mat('plaster', '#9adcf0').box(1.8, 3.35, 1.8, 1.03); b.mat('plank', '#a56a44').push(0, 1.6, 0).box(1.9, .14, 1.9).pop(); b.mat('roof', '#8f7bff').push(0, 3.3, 0).loft([{ y: 0, rx: 1.55 }, { y: 1.3, rx: .06 }], 4, { rot: .785 }).pop(); door(b, 0, .93, '#ffd0d0'); for (const y of [.8, 2.2]) for (const s of [-1, 1]) M.windowBox(b, s * .93, y, 0, s * Math.PI / 2, .7, .75, 1); M.windowBox(b, 0, 2.2, .95, 0, .85, .8, 1, true); chimney(b, .5, 3.3, .3); } },
+  { w: 3.4, d: 2, h: 1.5, top: 2.5, f(b) { plinth(b, 3.4, 2); b.mat('plaster', '#ffc4d8').box(3.4, 1.55, 2, 1.01); b.push(0, 1.5, 0); M.gableRoof(b, 3.5, .95, 2.1, .3, '#5ee6c5'); b.pop(); b.mat('plaster', '#ffc4d8'); for (const s of [-1, 1]) b.tri(V(s * 1.7, 1.45, -1), V(s * 1.7, 1.45, 1), V(s * 1.7, 2.35, 0), null, V(0, 1.5, 0)); door(b, .1, 1.02); M.windowBox(b, -1, .62, 1.03, 0, .8, .65, 1, true); M.windowBox(b, 1.1, .62, 1.03, 0, .7, .65, 1, true); chimney(b, -1.1, 1.8, 0); b.mat('plain', '#ef3e4a').push(1.5, 0, 1.4).loft([{ y: .32, rx: .13 }, { y: .62, rx: .01 }], 6).pop(); b.mat('plain', '#3f8fe0').push(1.5, 0, 1.4).loft([{ y: 0, rx: .13 }, { y: .24, rx: .1 }], 6).pop(); b.mat('skin', '#ffb890').push(1.5, .28, 1.4).blob(.1, .1, .1, 1, 0, 0).pop(); } },
+];
+const LINES = ['SOLD!', 'MOVED IN!', 'OPEN HOUSE!', 'GREAT VIEWS!', 'NO REFUNDS!', 'MIND THE GARDEN!'];
+export const model = i => { kinds[i] ||= mesh(PLANS[i].f, false); const m = new THREE.Mesh(kinds[i].geometry, G.mat); m.castShadow = m.receiveShadow = true; m.geometry.keep = true; return m; };
+const E = p => p < 1 ? 1 - Math.exp(-7 * p) * Math.cos(p * 15) : 1; // lands with a wobble
+function remove(h) { h.gone = true; if (h.col) phys.remove(h.col); G.scene.remove(h.m); }
+function evict(h) { if (h.out) return; h.out = .0001; if (h.col) { phys.remove(h.col); h.col = null; } fx.text(h.p.clone().setY(h.p.y + h.k.top + .4), 'EVICTED!', 'red'); sfx('wood', h.p); }
+function land(p, i, yaw) {
+  const k = PLANS[i], P = G.player, base = phys.ground(p.x, p.z, p.y + .8, .6), near = Math.hypot(P.pos.x - p.x, P.pos.z - p.z), at = V(p.x, base, p.z), next = live.some(h => !h.out && Math.hypot(h.p.x - p.x, h.p.z - p.z) < 4.6);
+  fx.dust(at, 18, '#e8d8c0', 7); fx.ring(at, 4.6, '#ffd45c', .45, 1.4); fx.burst(at, 12, { c: ['#ff8142', '#c98d5a', '#fff2d8', '#8f7bff'], sp: 8, up: 6, g: 14, s0: .15, life: .9, vr: 9 }); sfx('land9', at); fx.shake(.45, at);
+  if (near < 2.7 || (G.cave && phys.out(p.x, p.z, 1.6)) || base < p.y - 5) { fx.text(at.clone().setY(at.y + 2), 'NO PLANNING PERMISSION', 'gold'); return; }
+  const m = model(i); m.position.copy(at); m.rotation.y = yaw; m.scale.setScalar(.5); G.scene.add(m); const h = { m, p: at, k, t: 0, i, yaw, out: 0, smoke: 0 }; const hd = k.d / 2; h.col = phys.box(at.x, at.z, k.w / 2, hd, at.y - 1.5, at.y + k.h, yaw, { ry: at.y + k.top - .4, top: (lx, lz) => at.y + k.h + (k.top - k.h) * (1 - Math.min(1, (i === 1 ? Math.max(Math.abs(lx), Math.abs(lz)) : Math.abs(lz)) / hd)) });
+  live.push(h); fx.text(at.clone().setY(at.y + k.top + .7), next ? 'SEMI-DETACHED!' : pick(LINES), 'big gold'); if (live.filter(q => !q.out).length > MAX) evict(live.find(q => !q.out));
+}
+export function launchHouse(from, v, dmg) {
+  const i = Math.floor(Math.random() * PLANS.length), m = model(i), yaw = Math.atan2(-v.x, -v.z); m.scale.setScalar(.1); m.rotation.set(0, yaw, 0); const tumble = new THREE.Quaternion(), q0 = m.quaternion.clone(), ax = V(v.z, 0, -v.x).normalize();
+  const bang = q => { const p = q.pos.clone(); for (const x of [...G.enemies.list]) if (!x.dead && Math.hypot(x.pos.x - p.x, x.pos.z - p.z) < 1.7 + x.def.r && Math.abs(x.pos.y - p.y) < 3.5) { x.hurt(dmg, { dir: V(v.x, 0, v.z).normalize(), knock: 7, up: 3, src: 'house' }); fx.text(x.headPos, x.dead ? 'REHOUSED!' : 'FLATTENED!', 'big gold'); if (x.dead) emit('cite', 'housed'); } combat.explode(p, 5.2, dmg * .55, { src: 'house', self: 0, knock: 13, up: 8, quiet: true }); if (q.done) return; q.done = 1; land(p, i, yaw); };
+  return combat.shoot({ pos: from.clone(), vel: v, g: 12, r: .45, life: 5, mine: true, mesh: m, step(q, dt) { const s = .1 + .9 * smooth(0, .42, q.t); m.scale.setScalar(s * (1 + .08 * Math.sin(q.t * 30))); tumble.setFromAxisAngle(ax, q.t * 5.2); m.quaternion.copy(tumble).multiply(q0); if (Math.random() < .5) fx.one({ p: q.pos, c: '#fff4dc', s0: .3 * s, s1: .7 * s, life: .5, sh: SH.puff, o: .5 }); if (G.cave && q.pos.y > 14) q.vel.y = Math.min(q.vel.y, -2); }, hit(q, kind, w) { if (kind === 'boss') { G.boss.damage(dmg, q.pos); G.boss.area?.(q.pos, 5, dmg * .5); q.done = 1; fx.boom(q.pos, 3); sfx('land9', q.pos); fx.text(q.pos.clone(), 'EXTENSION BUILT', 'big gold'); return; } if (kind === 'world' && w?.n && w.n.y < .5) { q.pos.addScaledVector(w.n, 1.5); } bang(q); }, end(q) { bang(q); } });
+}
+export const houses = {
+  live, clear() { for (const h of live) remove(h); live.length = 0; },
+  update(dt) {
+    for (const h of live) { h.t += dt; const far = Math.hypot(h.p.x - G.player.pos.x, h.p.z - G.player.pos.z) > 170; if (!h.out) { const e = E(h.t * 1.4); h.m.scale.set(1 + (1 - e) * .35, Math.max(.06, e), 1 + (1 - e) * .35); h.smoke -= dt; if (h.smoke < 0 && h.t > .8) { h.smoke = .5; fx.one({ p: h.p.clone().add(V(rand(-.2, .2), h.k.top + .5, rand(-.2, .2))), v: V(.3, 1, 0), c: '#fff4dc', s0: .16, s1: .5, life: 1.3, sh: SH.puff, o: .5 }); } if (h.t > STAY || far) evict(h); } else { h.out += dt; const u = clamp(h.out / .7); h.m.scale.set(1 + u * .15, Math.max(.02, 1 - u * u), 1 + u * .15); if (Math.random() < dt * 30) fx.dust(h.p, 2, '#e8d8c0', 3); if (u >= 1) { fx.papers(h.p.clone().setY(h.p.y + .5), 8); remove(h); } } }
+    for (let i = live.length - 1; i >= 0; i--) if (live[i].gone) live.splice(i, 1);
+  },
+};
