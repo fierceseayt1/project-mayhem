@@ -1,0 +1,85 @@
+// The arcade: menus, lobbies, the race clock on screen, results, and passing messages between racers.
+import { G, V, clamp, pick } from './core.js';
+import { ui, icon } from './ui.js';
+import { co, MAX } from './coop.js';
+import { net } from './net.js';
+import { save } from './save.js';
+import { sfx, audio } from './audio.js';
+import { I } from './input.js';
+import { camrig } from './camera.js';
+import { HEROES } from './characters.js';
+import { MAPS, IDS, drawLoop, loopOf } from './tracks.js';
+import { race, ITEMS, ORD, PAINTS, POINTS, CDT, TURBO, botNames } from './race.js';
+import { myName, sayNote } from './lobby.js';
+const $ = s => document.querySelector(s), el = (t, c, h) => { const e = document.createElement(t); if (c) e.className = c; if (h !== undefined) e.textContent = h; return e; };
+const ICON = { sock: 'sock', hen: 'chick', horn: 'honk', wheels: 'wheels', coffee: 'tea', sheep: 'sheep', call: 'call', house: 'home', twister: 'shout' }, SKILL = [['Easy', .84], ['Normal', .95], ['Hard', 1.05]], BG = { town: '#6fb53c', candy: '#ff9ad8', scrap: '#c08a5a', ember: '#6a2a38', swamp: '#5f7a3a', tower: '#33268a' };
+const opt = () => { const o = save.set.arc ||= {}; if (!MAPS[o.map]) o.map = 'town'; o.laps = [1, 2, 3, 5].includes(o.laps) ? o.laps : 3; o.bots = [0, 5, 8].includes(o.bots) ? o.bots : 8; o.skill = [0, 1, 2].includes(o.skill) ? o.skill : 1; if (!HEROES[o.hero]) o.hero = 'juno'; return o; };
+const arc = () => { const { map, laps, bots, skill } = opt(); return { map, laps, bots, skill }; };
+let solo = true, totals = new Map(), cfg = null, ready = new Set(), wait = 0, tags = [], mini = null, lastTen = -1, ways = 0, races = 0, lastI = '', sweep = 0;
+const wantName = R => R.slot >= 0 ? 'p' + R.slot : 'b' + R.name;
+export const arcade = G.arcade = {
+  about(A) { const M = MAPS[A?.map] || MAPS.town; return { w: M.name, d: `${A?.laps || 3} lap${A?.laps === 1 ? '' : 's'}`, m: A?.bots ? 'With computer racers' : 'Only people' }; },
+  rules(A) { return `${A.laps} lap${A.laps === 1 ? '' : 's'}, ${A.bots ? `${SKILL[A.skill][0].toLowerCase()} computer racers` : 'no computer racers'}`; },
+  // ------------------------------------------------ menus
+  settings(alone) {
+    solo = !!alone; const o = opt(), box = $('#rs-box'); box.innerHTML = ''; $('#rs-h').textContent = alone ? 'Play alone' : co.open ? 'Race settings' : 'Host a race'; $('#rs-go').textContent = alone ? 'Start race' : co.open ? 'Done' : 'Open lobby'; $('#rs-back').style.display = co.open ? 'none' : '';
+    const g = el('div', 'maps'); for (const id of IDS) { const M = MAPS[id], b = el('button', o.map === id ? 'on' : ''), c = el('canvas'); c.width = c.height = 78; drawLoop(c, id, 1); b.dataset.map = id; b.append(c, el('b', '', M.name), el('small', '', M.d), el('em', '', M.diff)); b.addEventListener('click', () => { o.map = id; [...g.children].forEach(q => q.classList.toggle('on', q === b)); sfx('click'); save.write(); }); g.append(b); } box.append(g);
+    const seg = (n, k, L) => { const l = el('div', 'row'), s = el('div', 'seg'); l.append(el('span', '', n)); for (const [v, t] of L) { const b = el('button', o[k] === v ? 'on' : '', t); b.addEventListener('click', () => { o[k] = v; [...s.children].forEach(q => q.classList.toggle('on', q === b)); sfx('click'); save.write(); }); s.append(b); } l.append(s); box.append(l); }; seg('Laps', 'laps', [[1, '1'], [2, '2'], [3, '3'], [5, '5']]); seg('Computer racers', 'bots', [[0, 'None'], [5, 'Up to 5 in total'], [8, 'Full, 8 in total']]); seg('How good are they', 'skill', SKILL.map((s, i) => [i, s[0]]));
+    if (alone || !co.open) { box.append(el('h3', '', 'Pick who you are')); const hs = el('div', 'heroes'); for (const id in HEROES) { const H = HEROES[id], b = el('button', id === o.hero ? 'on' : ''), im = el('img'); im.src = ui.faces[id]; im.alt = ''; b.append(im, el('b', '', H.name)); b.addEventListener('click', () => { o.hero = id; [...hs.children].forEach(q => q.classList.toggle('on', q === b)); sfx('click'); save.write(); }); hs.append(b); } box.append(hs); }
+    if (ui.panel !== 'rset') ui.open('rset');
+  },
+  picture() { const c = $('#ar-pic'), id = opt().map, x = c.getContext('2d'), k = el('canvas'); k.width = k.height = 124; drawLoop(k, id, 1.4); x.fillStyle = BG[id]; x.fillRect(0, 0, 220, 132); x.drawImage(k, 48, 4); },
+  // ------------------------------------------------ starting. The host decides who is where and tells everybody
+  grid(A) { const people = co.open ? co.roster.map(m => ({ slot: m.slot, name: m.name, hero: m.hero })) : [{ slot: 0, name: save.set.nick || 'You', hero: opt().hero }]; for (let i = people.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [people[i], people[j]] = [people[j], people[i]]; } const n = Math.max(0, (A.bots || 0) - people.length), names = botNames(n), used = people.map(p => p.hero), free = Object.keys(HEROES).filter(h => !used.includes(h)), all = Object.keys(HEROES), sk = SKILL[A.skill][1]; const bots = Array.from({ length: n }, (_, i) => ({ slot: -1, name: names[i], hero: free[i] || all[i % all.length], bot: 1, skill: +(sk * (.97 + .06 * (i + .5) / n)).toFixed(3) })); return [...bots, ...people].map((r, i) => ({ ...r, paint: PAINTS[i % PAINTS.length] })); },
+  start(map) {
+    const A = co.open ? co.arc : arc(); if (map) { A.map = map; if (co.open) ui.planRace(A); } const L = this.grid(A), base = { map: A.map, laps: A.laps, skill: A.skill, L }; ready = new Set(); wait = 0;
+    if (co.open) { co.on = true; for (const m of co.roster) { m.in = true; m.rid = L.findIndex(r => r.slot === m.slot); m.st = null; m.evq = []; if (m.link) m.link.json([['R', 'go', { ...base, you: m.rid }]]); } co.share(); } this.load({ ...base, you: L.findIndex(r => r.slot === (co.open ? co.slot : 0)), host: true });
+  },
+  load(c) {
+    cfg = c; audio.unlock(); ui.hideAll(); document.body.classList.add('loading'); $('#ld-t').textContent = 'Rolling out ' + MAPS[c.map].name; $('#ld-b').style.setProperty('--k', .6); G.mode = 'loading'; setTimeout(() => {
+      if (cfg !== c) return; const host = c.host !== false; race.begin(c); race.live = co.open; race.send = m => this.send(m); race.done = L => this.results(L); document.body.classList.remove('loading', 'menu', 'boss', 'cine'); document.body.classList.add('race', 'intro'); I.runT = I.aimT = false; I.hold = {}; I.p = {}; lastTen = -1; ways = 0; lastI = null; this.pl = 0; this.dress(); ui.title(MAPS[c.map].name.toUpperCase(), `${c.laps} lap${c.laps === 1 ? '' : 's'}. ${MAPS[c.map].d}`); if (!I.touch) I.lockMouse?.();
+      if (!co.open) race.go = true; else if (host) { ready.add(co.slot); this.check(); } else this.up(['ready']);
+    }, 40);
+  },
+  check() { if (!co.open || !co.host || !race.on || race.go) return; if (co.roster.every(m => !m.in || ready.has(m.slot)) || wait > 15) { race.go = true; this.all(['start']); } },
+  // ------------------------------------------------ messages
+  all(m, not) { for (const q of co.roster) if (q.link && q.in && q !== not) q.link.json([['R', ...m]]); }, up(m) { net.links.values().next().value?.json([['R', ...m]]); },
+  send(m) { if (m[0] !== 'p') { this.all(m); return; } if (!co.host) { this.up(m); return; } for (const g of co.roster) if (g.link && g.in) { const S = [...m[1]]; for (const q of co.roster) if (q !== g && q.link && q.st) S.push(q.st); g.link.json([['R', 'p', S, [...m[2], ...g.evq]]]); g.evq = []; } },
+  from(m, e) {
+    const [k, a, b] = e; if (m) { if (!race.on || !m.in) { if (k === 'ready') ready.add(m.slot); return; } if (k === 'ready') { ready.add(m.slot); this.check(); } else if (k === 'p') { const S = (Array.isArray(a) ? a : []).filter(s => Array.isArray(s) && s[0] === m.rid && s.every(Number.isFinite)).slice(0, 1), E = (Array.isArray(b) ? b : []).filter(v => Array.isArray(v) && (v[0] === 'c' || v[0] === 'x' || ['u', 't', 'f', 'h'].includes(v[0]) && v[1] === m.rid)).slice(0, 20); if (S[0]) m.st = S[0]; race.take(S, E, m.rid); for (const g of co.roster) if (g !== m && g.link && g.in) (g.evq ||= []).push(...E); } return; }
+    if (k === 'go') { co.on = true; if (race.on) this.undress(); this.load({ ...a, host: false }); } else if (k === 'start') race.go = true; else if (k === 'p') { if (race.on) race.take(a, b); } else if (k === 'end') { if (race.on) race.finish(a); } else if (k === 'lobby') { this.leaveRace(); co.on = false; ui.lobby(); } else if (k === 'gone') race.lost(a);
+  },
+  left(m) { if (race.on && m.in) { race.lost(m.rid); this.all(['gone', m.rid]); this.check(); } if (race.results) this.buttons(); },
+  closed(why) { this.leaveRace(); totals.clear(); ui.reset(); if (why) { ui.open('arc'); $('#ar-name').value = save.set.nick || ''; sayNote(why, true); } },
+  leaveRace() { cfg = null; this.undress(); if (race.on) { race.stop(); } G.menuText(); ui.hideAll(); },
+  // ------------------------------------------------ after the race
+  results(L) {
+    races++; L.forEach(([id], i) => { const R = race.R[id], k = wantName(R); totals.set(k, (totals.get(k) || 0) + (POINTS[i] || 0)); }); const box = $('#rr-box'); box.innerHTML = ''; const me = L.findIndex(q => q[0] === race.me.id); $('#rr-h').textContent = me === 0 ? 'You won!' : `You came ${ORD(me + 1)}`;
+    L.forEach(([id, t], i) => { const R = race.R[id], l = el('li', R === race.me ? 'me' : ''), im = el('img'); im.src = ui.faces[R.heroId] || ''; im.alt = ''; l.append(el('b', '', ORD(i + 1)), im, el('span', '', R.name + (R.slot >= 0 || !co.open ? '' : ' (computer)')), el('i', '', t ? race.time(t) : 'Did not finish'), el('i', '', '+' + (POINTS[i] || 0)), el('i', '', (totals.get(wantName(R)) || 0) + ' pts')); box.append(l); }); this.buttons(); ui.hideAll(); ui.open('rres'); sfx(me < 3 ? 'win' : 'paper');
+  },
+  buttons() { const h = !co.open || co.host; $('#rr-lob').textContent = co.open ? co.host ? 'Back to lobby' : 'Leave' : 'Pick a map'; $('#rr-next').style.display = h ? '' : 'none'; $('#rr-next').textContent = 'Next: ' + MAPS[this.nextMap()].name; $('#rr-n').textContent = h ? races > 1 ? `Points from ${races} races.` : '' : 'Waiting for the host to pick what is next.'; },
+  nextMap() { return IDS[(IDS.indexOf(cfg?.map || 'town') + 1) % IDS.length]; }, pausing() { $('#rp-n').textContent = race.live ? 'The others keep racing while you are here.' : `${MAPS[cfg.map].name}, lap ${race.me.k.lap} of ${race.laps}`; $('#rp-re').style.display = !co.open ? '' : 'none'; $('#rp-q').textContent = co.open && co.host ? 'End race, back to lobby' : 'Leave race'; },
+  // ------------------------------------------------ on screen
+  dress() { $('#rc-g').innerHTML = ''; tags = race.R.filter(R => R !== race.me).map(R => { const s = el('span', R.bot ? '' : 'me', R.name); s.style.opacity = 0; $('#rc-g').append(s); return { R, s }; }); const c = $('#rc-m'); mini = el('canvas'); mini.width = mini.height = 132; drawLoop(mini, cfg.map, 1.3); c.getContext('2d').clearRect(0, 0, 132, 132); if (!$('#rd-t .ic')) { $('#rd-t').prepend(icon('turbo')); const m = document.querySelectorAll('#rc-d .mv'); m[0].prepend(icon('crouch')); m[1].prepend(icon('jump')); } $('#rc-p').className = ''; $('#rc-n').textContent = ''; $('#rc-w').className = ''; },
+  undress() { document.body.classList.remove('race', 'intro'); $('#rc-g').innerHTML = ''; tags = []; },
+  hud(dt) {
+    if (!race.on) return; const me = race.me, K = me.k, st = race.state; document.body.classList.toggle('intro', st === 'intro'); if (co.open && co.host) { if (!race.go) { wait += dt; this.check(); } } if (co.open) { sweep += dt; if (sweep > 3) { sweep = 0; net.sweep(); } }
+    const n = $('#rc-n'), s = st === 'count' ? String(race.count || '') : st === 'run' && race.t < .9 ? 'GO!' : ''; if (n.textContent !== s) { n.textContent = s; n.className = s === 'GO!' ? 'go' : ''; void n.offsetWidth; if (s) n.classList.add('pop'); }
+    const p = $('#rc-p'), pl = K.place; if (this.pl !== pl || !p.firstChild.textContent) { p.firstChild.textContent = pl; p.lastChild.textContent = ORD(pl).slice(-2); p.classList.remove('up'); void p.offsetWidth; if (pl < this.pl && st === 'run') p.classList.add('up'); this.pl = pl; } const lp = `${Math.min(K.lap, race.laps)}/${race.laps}`; if (this.lp !== lp) { this.lp = lp; $('#rc-l b').textContent = lp; } const ten = Math.floor((K.fin || race.clock) * 10); if (ten !== lastTen) { lastTen = ten; $('#rc-t').textContent = race.time(ten / 10).slice(0, -1); }
+    // the ability in hand, spinning while it makes up its mind
+    const it = K.roll > 0 ? Object.keys(ITEMS)[Math.floor(G.rt * 11) % 9] : K.item, key = (it || '') + (K.roll > 0 ? '?' : ''); if (key !== lastI) { lastI = key; const q = $('#rc-i .q'); q.innerHTML = ''; if (it) q.append(icon(ICON[it])); $('#rc-i').className = !it ? 'none' : K.roll > 0 ? 'roll' : 'got'; $('#rc-i').style.setProperty('--c', it ? ITEMS[it].c : ''); $('#rc-i small').textContent = it && K.roll <= 0 ? ITEMS[it].n : ''; const b = $('.tb[data-k=r-item]'); b.querySelector('.ic')?.remove(); b.append(icon(it ? ICON[it] : 'bolt')); b.style.opacity = it ? 1 : .55; }
+    const live = K.turbo > 0, k = live ? 0 : K.cd / (CDT), tx = live ? Math.ceil(K.turbo) : K.cd > 0 ? Math.ceil(K.cd) : ''; for (const e of [$('.tb[data-k=r-turbo]'), $('#rd-t')]) { e.style.setProperty('--k', k); if (e.dataset.t !== String(tx)) e.dataset.t = tx; e.classList.toggle('live', live); e.classList.toggle('cool', K.cd > 0 && !live); }
+    ways = st === 'run' && !K.fin && !me.spill && me.speed > 5 && Math.cos(K.head - race.T.at(K.s).yaw) < -.35 ? ways + dt : 0; $('#rc-w').classList.toggle('on', ways > 1);
+    const c = $('#rc-m').getContext('2d'), lo = loopOf(cfg.map), m = 13.2, w = 105.6; c.clearRect(0, 0, 132, 132); c.drawImage(mini, 0, 0); for (const R of [...race.R].sort((a, b) => (a === me) - (b === me))) { const [x, y] = lo.at(R.pos.x, R.pos.z), r = R === me ? 5 : 3, X = Math.round(m + x * w), Y = Math.round(m + y * w); c.fillStyle = '#241a3a'; c.fillRect(X - r - 1, Y - r - 1, r * 2 + 2, r * 2 + 2); c.fillStyle = R === me ? '#5ee6c5' : R.paint; c.fillRect(X - r, Y - r, r * 2, r * 2); }
+    // somebody is home and you are not: this is how long you have
+    let left = ''; if (co.open && st !== 'over' && !K.fin) { const f = Math.min(...race.R.filter(R => !R.bot && R.k.fin).map(R => R.k.fin)); if (f < 1e6) left = `Race ends in ${Math.max(0, Math.ceil(f + 45 - race.clock))}`; } if (this.left0 !== left) { this.left0 = left; $('#rc-f').textContent = left; }
+    const cam = G.camera, shown = []; for (const q of tags) q.d = q.R.pos.distanceTo(cam.position); tags.sort((a, b) => a.d - b.d); for (const { R, s, d } of tags) { let o = 0; if (st !== 'intro' && d < (R.bot ? 26 : 70) && R.group.visible && !(ui.panel === 'rres')) { v.copy(R.pos); v.y += 2.35; v.project(cam); const X = v.x * innerWidth / 2, Y = v.y * innerHeight / 2; if (v.z < 1 && v.z > -1 && Math.abs(v.x) < 1.05 && shown.length < 5 && !shown.some(([a, b]) => Math.abs(a - X) < 74 && Math.abs(b - Y) < 20)) { o = 1; shown.push([X, Y]); s.style.transform = `translate(${(v.x * .5 + .5) * innerWidth}px,${(-v.y * .5 + .5) * innerHeight}px) translate(-50%,-100%)`; } } if (s.o !== o) s.style.opacity = s.o = o; }
+  },
+}; const v = V();
+Object.assign(ui.extra, {
+  arcade: () => { ui.arc = true; arcade.picture(); ui.open('arc'); $('#ar-name').value = save.set.nick || ''; const no = /(^|\.)claude\.ai$|claudeusercontent|\.claude\./.test(location.hostname) || !net.supported; sayNote(no ? 'This web version cannot connect to other people. Use the PC or Android version to race together. Playing alone works here.' : ''); for (const b of document.querySelectorAll('.arn')) b.disabled = no; },
+  aralone: () => { arcade.settings(true); }, arhost: () => { myName(); arcade.settings(false); }, arback: () => { ui.back(); },
+  argo: () => { if (co.open) { ui.planRace(arc()); ui.hideAll(); ui.show('lobby'); ui.lobby(); return; } totals.clear(); races = 0; if (solo) arcade.start(); else { ui.back(); sayNote('Opening a room...'); ui.hostRace(arc(), opt().hero); } },
+  arnext: () => { arcade.start(arcade.nextMap()); }, arlobby: () => { if (co.open && !co.host) { co.leave(true); return; } if (co.open) { arcade.all(['lobby']); arcade.leaveRace(); co.on = false; for (const m of co.roster) m.in = false; co.share(); ui.show('lobby'); ui.lobby(); return; } arcade.leaveRace(); ui.show('menu'); ui.arc = true; arcade.picture(); ui.open('arc'); arcade.settings(true); },
+  arrestart: () => { if (!co.open) arcade.start(cfg.map); }, arquit: () => { if (co.open && !co.host) co.leave(true); else ui.extra.arlobby(); }, arhow: () => { const u = $('#rh-i'); if (!u.children.length) for (const id in ITEMS) { const l = el('li'); l.append(icon(ICON[id]), el('span', '', `${ITEMS[id].n}: ${ITEMS[id].d}`)); u.append(l); } ui.open('rhow'); },
+});
